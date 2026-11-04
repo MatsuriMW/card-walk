@@ -16,7 +16,9 @@ const DEFAULTS = {
     privateLinks: "",         // 带这些双链的块不抽（逗号分隔）
     reviewCount: 5,           // 面板上同时摆几张
     reviewGoal: 20,           // 每天的目标张数（一张卡第一次揭开或作答时 +1）
-    recentBoost: 1,           // 近一年的卡被抽到的权重倍数（1 = 不偏向）
+    recentBoost: 1,           // 最新的卡比很久以前的卡，被抽到的权重大几倍，中间约 3 个月减半（1 = 不偏向）
+    dueBoost: 1,              // 到期的卡里，逾期每多一档（超过 1 / 7 / 30 天）权重乘一次（1 = 不偏向）
+    subjectBoost: {},         // 各学科的权重倍数：{ 学科名: 倍数 }，没写的按 1
     boostLinks: "",           // 卡片本身或上层母块链到这些页的，权重再乘 linkBoost（逗号分隔，不分大小写）
     linkBoost: 3,
     subjects: "",             // 学科：一行一门，「名称：双链, 双链 | 文件夹, 文件夹」
@@ -52,7 +54,7 @@ const STR = {
         finishMetHint: "可以收工了。点「重来」的卡 Anki 会在之后再排给你", finishHint: "符合当前范围的卡抽完了，换个范围或类别试试",
         more10: "再来 10 张", walk: "🎲 随机漫步", counts: "卡片 {c} · 挖空 {z}", dueN: " · 今天到期 {n}",
         tabMain: "知识", tabLang: "语言", all: "全部", other: "其他", r7: "7 天", r30: "1 个月", rAll: "全部",
-        emptyAll: "没有可抽的卡片或挖空", emptyRange: "最近 {n} 天没有新增的卡片或挖空", emptyLang: "没有语言类的卡片或挖空", emptySubj: "「{s}」下没有卡片或挖空",
+        emptyDue: "这个范围里今天没有到期的卡或新卡了，换个范围试试", emptyAll: "没有可抽的卡片或挖空", emptyRange: "最近 {n} 天没有新增的卡片或挖空", emptyLang: "没有语言类的卡片或挖空", emptySubj: "「{s}」下没有卡片或挖空",
         kCard: "🃏 卡片", kCloze: "✂️ 挖空", again: " · 🔁 再想一次", reveal: "👁 揭开",
         uncardCard: "不再作为卡片（去掉 #card）", uncardCloze: "不再作为卡片（去掉挖空）", openSrc: "打开原文",
         notInAnki: "没同步到 Anki", noAnkiCard: "Anki 里没这张卡", ankiDown: "Anki 没开 ", retry: "重试",
@@ -82,7 +84,7 @@ const STR = {
         sCards: "抽卡", sJournal: "日记文件夹", sJournalD: "留空 = 跟着核心插件「日记」的文件夹和日期格式。日记里的卡按日记日期算新增时间，别的笔记按文件建立时间",
         sExclude: "不参与的文件夹 / 文件", sExcludeD: "逗号分隔", sPrivate: "私密链接", sPrivateD: "带这些双链的块不抽（逗号分隔）",
         sCount: "同时摆几张", sGoal: "每天的目标（张）", sAutoOpen: "每天自动放一个刷卡标签", sAutoOpenD: "每天第一次打开 Obsidian 时在右侧栏加一个标签（不抢焦点）",
-        sWeight: "抽卡权重", sRecent: "近一年的卡更容易抽到", sRecentD: "近一年新增的卡被抽到的权重是更早那些的几倍；1 = 不偏向",
+        sWeight: "抽卡权重", sRecent: "越新的卡越容易抽到", sRecentD: "最新的卡被抽到的权重是很久以前那些的几倍，中间按时间慢慢降，约 3 个月减半；1 = 不偏向", sDue: "到期的卡里，逾期越久越靠前", sDueD: "到期的卡总排在最前，这一项只决定它们之间的先后：逾期超过 1 / 7 / 30 天，每多一档权重再乘一次这个数；1 = 不偏向", sSubjB: "按学科调权重", sSubjBD: "这门的卡被抽到的权重乘几；1 = 不偏向。几项权重相乘",
         sBoost: "这些双链的卡更容易抽到", sBoostD: "卡片本身或上层母块链到这些页（逗号分隔，不分大小写），权重乘下面的倍数", sBoostN: "上面这些双链的倍数", sBoostND: "1 = 不偏向",
         sSubjects: "学科", sSubjectsD: "一行一门：「名称：双链, 双链 | 文件夹, 文件夹」。卡片本身或上层母块链到这些页、或在这些文件夹里，就归这门（从上往下第一个对上的）。都没对上的：装了第二大脑就按意思归到最像的一门，否则算「其他」",
         sSuggest: "从卡片里推荐学科", sSuggestD: "看卡片本身和母块里链到的页、卡片所在的文件夹，挑出能把卡分得最开的几个，加到上面的学科里（已经归了类的卡不再算）。加完可以改名、合并或删掉", sSuggestB: "推荐",
@@ -90,7 +92,7 @@ const STR = {
         sLang: "语言类", sLangP: "语言类双链（正则）", sLangPD: "卡片本身、上层或下层链到名字符合它的页就算语言类，单独一个「语言」分类。留空 = 不分语言类。例：^.{1,4}[语文](记录|表达)$",
         sLangE: "不算语言类的页", sLangED: "逗号分隔", sLangG: "没挂双链的外文挖空也算语言类", sLangGD: "挖掉的全是英文生词 / 日文、或整句是英文句子的挖空",
         sKnow: "知识概念文件夹", sKnowD: "链到这些文件夹里的页的挖空，不按外文猜成语言类（逗号分隔）",
-        sAnki: "Anki", sAnkiR: "作答写进 Anki", sAnkiRD: "揭开后可以按「重来 / 困难 / 良好 / 简单」作答，直接写进 Anki 的复习记录（电脑上要 Anki 开着、装了 AnkiConnect）。没到期的卡只能看。每张的用时按真实时间记：从上一次操作算到这次，暂停的不算，一张最多 60 秒（新版 AnkiConnect 直接认；老版不认，要打补丁）",
+        sAnki: "Anki", sAnkiR: "作答写进 Anki", sAnkiRD: "揭开后可以按「重来 / 困难 / 良好 / 简单」作答，直接写进 Anki 的复习记录（电脑上要 Anki 开着、装了 AnkiConnect）。只抽今天到期的卡和新卡，没到期的不抽。每张的用时按真实时间记：从上一次操作算到这次，暂停的不算，一张最多 60 秒（新版 AnkiConnect 直接认；老版不认，要打补丁）",
         sAnkiUrl: "AnkiConnect 地址",
         sDurChk: "核对用时有没有记上", sDurChkD: "作答后查一下这次的用时进没进 Anki，没进就在卡片上提示。新版 AnkiConnect（有 /api/v1 接口）直接认用时；老版要打补丁（answerCards 里 card.timer_started -= duration），自动更新后补丁会丢",
         sAutoSync: "答完同步 AnkiWeb", sAutoSyncD: "最后一次作答 3 分钟后（或关掉刷卡面板时）让 Anki 同步一次。要在 Anki 里登录过 AnkiWeb",
@@ -114,7 +116,7 @@ const STR = {
         finishMetHint: "You can stop here. Anki will bring back the cards you marked Again.", finishHint: "No more cards in this range. Try another range or category.",
         more10: "10 more", walk: "🎲 Random walk", counts: "Cards {c} · Clozes {z}", dueN: " · {n} due today",
         tabMain: "Knowledge", tabLang: "Language", all: "All", other: "Other", r7: "7 days", r30: "1 month", rAll: "All",
-        emptyAll: "No cards or clozes to draw", emptyRange: "No cards or clozes added in the last {n} days", emptyLang: "No language cards or clozes", emptySubj: "No cards or clozes in “{s}”",
+        emptyDue: "Nothing due or new in this range today. Try another range.", emptyAll: "No cards or clozes to draw", emptyRange: "No cards or clozes added in the last {n} days", emptyLang: "No language cards or clozes", emptySubj: "No cards or clozes in “{s}”",
         kCard: "🃏 Card", kCloze: "✂️ Cloze", again: " · 🔁 One more time", reveal: "👁 Reveal",
         uncardCard: "Stop using as a card (remove #card)", uncardCloze: "Stop using as a card (remove cloze marks)", openSrc: "Open source note",
         notInAnki: "Not in Anki yet", noAnkiCard: "Not found in Anki", ankiDown: "Anki is not running ", retry: "Retry",
@@ -142,7 +144,7 @@ const STR = {
         sCards: "Drawing cards", sJournal: "Journal folder", sJournalD: "Leave empty to follow the core Daily notes folder and date format. Cards in journals are dated by the journal date, others by file creation time.",
         sExclude: "Excluded folders / files", sExcludeD: "Comma separated", sPrivate: "Private links", sPrivateD: "Blocks containing these links are never drawn (comma separated)",
         sCount: "Cards shown at once", sGoal: "Daily goal (cards)", sAutoOpen: "Open a Card Walk tab every day", sAutoOpenD: "The first time you open Obsidian each day, add a tab to the right sidebar without taking focus",
-        sWeight: "Weighting", sRecent: "Favor cards from the last year", sRecentD: "Cards added in the last year are this many times more likely to be drawn; 1 = no preference",
+        sWeight: "Weighting", sRecent: "Favor newer cards", sRecentD: "The newest cards are this many times more likely to be drawn than very old ones, fading with age (halves about every 3 months); 1 = no preference", sDue: "Among due cards, favor the most overdue", sDueD: "Due cards always come first; this only sets their order. Each step overdue (more than 1 / 7 / 30 days) multiplies the weight by this number; 1 = no preference", sSubjB: "Weight by subject", sSubjBD: "Multiply how likely this subject's cards are to be drawn; 1 = no preference. All weights multiply together",
         sBoost: "Favor cards linking to", sBoostD: "Cards whose block or parent blocks link to these pages (comma separated, case-insensitive) get the multiplier below", sBoostN: "Multiplier for those links", sBoostND: "1 = no preference",
         sSubjects: "Subjects", sSubjectsD: "One per line: “Name: link, link | folder, folder”. A card belongs to the first subject whose links appear in it or its parent blocks, or whose folders contain it. Others go to “Other”, or, if Second Brain is installed, to the most similar subject by meaning.",
         sSuggest: "Suggest subjects from your cards", sSuggestD: "Looks at the pages your cards and their parent blocks link to and the folders they're in, and picks the few that split your cards best (cards already in a subject don't count). They're added above; rename, merge or delete them as you like.", sSuggestB: "Suggest",
@@ -150,7 +152,7 @@ const STR = {
         sLang: "Language cards", sLangP: "Language link pattern (regex)", sLangPD: "Cards linking (in the block or its parents/children) to a page whose name matches go to a separate “Language” tab. Leave empty to turn this off.",
         sLangE: "Pages that don't count", sLangED: "Comma separated", sLangG: "Guess foreign-word clozes", sLangGD: "Clozes that hide only English or Japanese words, or whole English sentences, count as language cards even without links",
         sKnow: "Concept folders", sKnowD: "Clozes linking to pages in these folders are never guessed as language cards (comma separated)",
-        sAnki: "Anki", sAnkiR: "Answer into Anki", sAnkiRD: "After revealing, answer Again / Hard / Good / Easy and the review goes straight into Anki (on a computer, Anki must be running with AnkiConnect). Cards that aren't due can only be read. Each review records the real time spent, from the previous action to this one, excluding pauses, at most 60 seconds per card (newer AnkiConnect takes it directly; older versions ignore it unless patched).",
+        sAnki: "Anki", sAnkiR: "Answer into Anki", sAnkiRD: "After revealing, answer Again / Hard / Good / Easy and the review goes straight into Anki (on a computer, Anki must be running with AnkiConnect). Only cards that are due or new are drawn. Each review records the real time spent, from the previous action to this one, excluding pauses, at most 60 seconds per card (newer AnkiConnect takes it directly; older versions ignore it unless patched).",
         sAnkiUrl: "AnkiConnect URL",
         sDurChk: "Check the review time", sDurChkD: "After answering, check that the review time reached Anki and warn on the card if it didn't. Newer AnkiConnect (with the /api/v1 interface) takes the time directly; older versions need a patch (card.timer_started -= duration in answerCards), which updates remove",
         sAutoSync: "Sync AnkiWeb after answering", sAutoSyncD: "Ask Anki to sync 3 minutes after the last answer (or when the panel is closed). Requires an AnkiWeb login in Anki.",
@@ -813,7 +815,7 @@ class CardView extends ItemView {
         more.onclick = () => { this.target = Math.max(goal, done) + 10; this.targetDay = M().format("YYYY-MM-DD"); this.render(); };
         this.updateLeft();
     }
-    // 随机漫步：从 #card 卡片和 ==挖空== 里抽，两类轮流来；Anki 今天到期的排最前（快照里能答的也排前面）
+    // 随机漫步：从 #card 卡片和 ==挖空== 里抽，两类轮流来；Anki 今天到期的排最前，然后是新卡。没到期、学习中、暂停、搁置的不抽；没同步到 Anki 的答不了，排到最后
     // 分类：知识（默认）/ 语言（设了语言规则才有）/ 按学科；按新增时间圈范围：7 天 / 1 个月 / 全部。范围只决定抽哪些，不改 Anki 的排程
     async renderWalk(el, today, stale = () => false) {
         const p = this.plugin, n = p.settings.reviewCount;
@@ -828,16 +830,17 @@ class CardView extends ItemView {
         const pool = await p.walkPool();
         if (stale()) return;
         const lang = mode === "lang";
-        const pick = (arr) => arr.filter((it) => !!it.lang === lang && it.at >= since && (!subj || p.subjectOf(it) === subj));
-        const src = { card: pick(pool.card), cloze: pick(pool.cloze) };
-        let dueN = new Set();
-        if (p.settings.ankiReview) { try { dueN = await p.ankiDueNotes(); } catch (e) { /* Anki 没开：照常随机 */ } }
+        let notes = null;
+        if (p.settings.ankiReview) { try { notes = await p.ankiOpenNotes(); } catch (e) { /* Anki 没开：照常随机 */ } }
         if (stale()) return;
+        const inScope = (it) => !!it.lang === lang && it.at >= since && (!subj || p.subjectOf(it) === subj);
+        const canDraw = (it) => { if (!notes) return true; const nid = p.nidOf(it); return !nid || notes.open.has(nid); };
+        const pick = (arr) => arr.filter((it) => inScope(it) && canDraw(it));
+        const src = { card: pick(pool.card), cloze: pick(pool.cloze) };
+        const dueN = notes?.due || new Set();
         const rand = rng(today + "#" + this.shift + "#" + mode + "#" + range);
-        const yearAgo = Date.now() - 365 * 864e5, boost = Math.max(1, Number(p.settings.recentBoost) || 1);
-        const hot = new Set(split(p.settings.boostLinks).map((x) => x.toLowerCase()));
-        const lboost = Math.max(1, Number(p.settings.linkBoost) || 1);
-        const shuffle = (arr, r) => weightedShuffle(arr, r, (it) => (it.at >= yearAgo ? boost : 1) * (it.links?.some((x) => hot.has(x)) ? lboost : 1));
+        const weigh = p.drawWeigher(notes);
+        const shuffle = (arr, r) => weightedShuffle(arr, r, weigh);
         const due = dueN.size ? shuffle([...src.card, ...src.cloze].filter((it) => dueN.has(p.nidOf(it))), rand) : [];
         const s = el.createDiv({ cls: "cw-sec cw-walk-sec" });
         const h = s.createDiv({ cls: "cw-sec-h" });
@@ -859,7 +862,7 @@ class CardView extends ItemView {
         // 按学科刷：「知识」下面一排学科，后面是这门在当前范围里的张数
         if (subs.length && (mode === "main" || subj)) {
             const row = s.createDiv({ cls: "cw-subjects" });
-            const inRange = [...pool.card, ...pool.cloze].filter((it) => !it.lang && it.at >= since);
+            const inRange = [...pool.card, ...pool.cloze].filter((it) => !it.lang && it.at >= since && canDraw(it));
             const count = {};
             for (const it of inRange) { const k = p.subjectOf(it); count[k] = (count[k] || 0) + 1; }
             const chips = [["main", t("all"), inRange.length], ...subs.map((x) => ["s:" + x.name, x.name, count[x.name] || 0]), ["s:" + t("other"), t("other"), count[t("other")] || 0]];
@@ -873,17 +876,16 @@ class CardView extends ItemView {
         }
         // 排好整条队列：到期的在前，其余两类轮流
         const order = [...due], taken = new Set(due);
-        const lists = shuffle(Object.keys(src), rand).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
+        const lists = weightedShuffle(Object.keys(src), rand, () => 1).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
         for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) order.push(l[i]);
-        // 能作答的排前面：按快照，Anki 里还没到期 / 学习中的卡只能看，挪到后面，别占这一批的名额
-        const snap = p.snap;
-        if (MOBILE && snap) {
-            const can = (it) => { const nid = p.nidOf(it), c = nid && snap.notes[String(nid)]; return !!c && c.some((x) => snap.due.has(x) || snap.new.has(x)); };
-            const head = order.slice(0, due.length), rest = order.slice(due.length);
-            order.splice(0, order.length, ...head, ...rest.filter(can), ...rest.filter((it) => !can(it)));
+        // 没同步到 Anki 的答不了，挪到最后，别占这一批的名额
+        if (notes) {
+            const can = (it) => notes.open.has(p.nidOf(it));
+            order.splice(0, order.length, ...order.filter(can), ...order.filter((it) => !can(it)));
         }
         if (!order.length) {
-            s.createDiv({ cls: "cw-hint", text: lang ? t("emptyLang") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
+            const held = [...pool.card, ...pool.cloze].some(inScope);
+            s.createDiv({ cls: "cw-hint", text: held ? t("emptyDue") : lang ? t("emptyLang") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
             return;
         }
         this.walkBox = s;
@@ -1442,7 +1444,8 @@ module.exports = class CardWalk extends Plugin {
         try { byDay = Object.fromEntries((await this.anki("getNumCardsReviewedByDay")).slice(0, 60)); } catch (e) { /* 旧版 AnkiConnect 没有 */ }
         const own = (a) => a.filter((c) => mineCids.has(c)).sort((x, y) => x - y);
         const subj = this.lsGet("subj") || {};
-        return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
+        const late = Object.fromEntries([...await this.ankiLateNotes()].filter(([nid]) => notes[nid]));
+        return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), late, byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
     }
     // 状态条的一行结论 + 下面一行补充；level：ok 绿 / warn 黄 / bad 红 / off 灰
     syncView() {
@@ -1897,17 +1900,39 @@ module.exports = class CardWalk extends Plugin {
         for (const x of cand) { const e = fc[x.id] || fc[x.id.toLowerCase()]; if (e?.nid) return Number(e.nid); }
         return null;
     }
-    // 今天到期的卡所属的笔记（两分钟内复用）；手机上按快照，去掉快照之后已经在哪台设备上答过的
-    async ankiDueNotes() {
+    // 抽卡权重：几项相乘，全是 1 就是纯随机
+    drawWeigher(notes) {
+        const s = this.settings, n = (v) => Math.max(1, Number(v) || 1);
+        const recent = n(s.recentBoost), link = n(s.linkBoost), late = n(s.dueBoost), now = Date.now();
+        const hot = new Set(split(s.boostLinks).map((x) => x.toLowerCase()));
+        return (it) => (1 + (recent - 1) * Math.pow(0.5, Math.max(0, now - it.at) / (90 * 864e5)))
+            * (it.links?.some((x) => hot.has(x)) ? link : 1)
+            * n(s.subjectBoost?.[this.subjectOf(it)])
+            * (late > 1 ? Math.pow(late, notes?.late.get(this.nidOf(it)) || 0) : 1);
+    }
+    // 逾期分档：到期超过 1 / 7 / 30 天的笔记记 1 / 2 / 3 档（AnkiConnect 不直接给逾期天数）
+    async ankiLateNotes() {
+        const late = new Map();
+        const sets = await Promise.all([1, 7, 30].map((d) => this.anki("findNotes", { query: `is:due -is:suspended -is:buried prop:due<=-${d}` })));
+        sets.forEach((ids, i) => ids.forEach((x) => late.set(x, i + 1)));
+        return late;
+    }
+    // 现在能答的卡所属的笔记：due 今天到期的，open 到期的加新卡，late 逾期分档（两分钟内复用）；手机上按快照，去掉快照之后已经在哪台设备上答过的，没有快照返回 null
+    async ankiOpenNotes() {
         if (MOBILE) {
-            const snap = this.snap, out = new Set();
-            if (snap) for (const [nid, cids] of Object.entries(snap.notes)) if (cids.some((c) => snap.due.has(c)) && !this.answeredSince(cids)) out.add(Number(nid));
-            return out;
+            const snap = this.snap;
+            if (!snap) return null;
+            const due = new Set(), open = new Set();
+            for (const [nid, cids] of Object.entries(snap.notes)) {
+                if (this.answeredSince(cids)) continue;
+                if (cids.some((c) => snap.due.has(c))) due.add(Number(nid));
+                if (cids.some((c) => snap.due.has(c) || snap.new.has(c))) open.add(Number(nid));
+            }
+            return { due, open, late: new Map(Object.entries(snap.late || {}).map(([nid, x]) => [Number(nid), x])) };
         }
         if (this.dueCache && Date.now() - this.dueCache.at < 2 * 60 * 1000) return this.dueCache.notes;
-        const ids = await this.anki("findCards", { query: "is:due -is:suspended -is:buried" });
-        const info = ids.length ? await this.anki("cardsInfo", { cards: ids }) : [];
-        this.dueCache = { at: Date.now(), notes: new Set(info.map((x) => x.note)) };
+        const [due, nw] = await Promise.all(["is:due -is:suspended -is:buried", "is:new -is:suspended -is:buried"].map((query) => this.anki("findNotes", { query })));
+        this.dueCache = { at: Date.now(), notes: { due: new Set(due), open: new Set([...due, ...nw]), late: await this.ankiLateNotes() } };
         return this.dueCache.notes;
     }
     // 卡片状态的说法；复习卡的「还有几天」用 Anki 搜索 prop:due<=k 二分出来（AnkiConnect 不直接给日期）
@@ -1982,6 +2007,8 @@ class CWSettings extends PluginSettingTab {
         num(t("sGoal"), "", "reviewGoal");
         tog(t("sAutoOpen"), t("sAutoOpenD"), "autoOpen");
         const subjArea = area(t("sSubjects"), t("sSubjectsD"), "subjects", 6);
+        let fillSubjBoost = () => {};
+        subjArea.inputEl.addEventListener("blur", () => fillSubjBoost());
         new Setting(c).setName(t("sSuggest")).setDesc(t("sSuggestD")).addButton((b) => b.setButtonText(t("sSuggestB")).onClick(async () => {
             b.setDisabled(true);
             try {
@@ -1990,14 +2017,30 @@ class CWSettings extends PluginSettingTab {
                 s.subjects = [String(s.subjects || "").trim(), ...lines].filter(Boolean).join("\n");
                 subjArea.setValue(s.subjects);
                 await save();
+                fillSubjBoost();
                 new Notice(t("suggestAdded", { n: lines.length }));
             } finally { b.setDisabled(false); }
         }));
 
         new Setting(c).setName(t("sWeight")).setHeading();
         num(t("sRecent"), t("sRecentD"), "recentBoost", 1, true);
+        num(t("sDue"), t("sDueD"), "dueBoost", 1, true);
         area(t("sBoost"), t("sBoostD"), "boostLinks", 3);
         num(t("sBoostN"), t("sBoostND"), "linkBoost", 1, true);
+        const subjBox = c.createDiv();
+        fillSubjBoost = () => {
+            subjBox.empty();
+            const subs = p.subjects();
+            if (!subs.length) return;
+            new Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
+            for (const name of [...subs.map((x) => x.name), t("other")]) {
+                new Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
+                    const n = parseFloat(v);
+                    if (n >= 1) { (s.subjectBoost ||= {})[name] = n; await save(); }
+                }));
+            }
+        };
+        fillSubjBoost();
 
         new Setting(c).setName(t("sLang")).setHeading();
         text(t("sLangP"), t("sLangPD"), "langPattern");
