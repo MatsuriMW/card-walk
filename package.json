@@ -1,0 +1,21 @@
+{
+  "name": "card-walk",
+  "version": "1.4.0",
+  "description": "Review #card flashcards and ==cloze== blocks from your notes with Anki scheduling and Upstash mobile sync.",
+  "type": "module",
+  "main": "main.js",
+  "license": "MIT",
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "build:sync": "node esbuild.config.mjs --sync-vault --reload",
+    "lint": "eslint src test esbuild.config.mjs eslint.config.mjs",
+    "test": "node --import ./test/helpers/register-obsidian.mjs --test test/*.test.mjs",
+    "check": "npm run lint && npm test && npm run build && node --check main.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0"
+  }
+}

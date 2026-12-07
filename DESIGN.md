@@ -83,3 +83,13 @@ iCloud 什么时候传、传没传到，两边都看不见。所以：**换一�
 - 本机模拟 Upstash 接口，「手机模式」和「电脑模式」各一份插件对跑（电脑那份的 answerCards 换成只记录的桩）：作答 → 已到中转 → 电脑写进 Anki → 手机看到「已进 Anki · 3 天后」；断网时作答存本机、标红，恢复后自动补传，不重复作答；电脑心跳停了显示「电脑 2 小时前下线」；快照里这条笔记的卡全不再是新卡 / 到期时，手机面板上那张当场变灰、收掉按钮。
 - 真 Upstash：管道接口的返回格式和插件实现一致；用一张 Anki 里没有的假卡号从「手机」作答，电脑上正式的插件取下来交给真 Anki，被拒收，手机上显示「Anki 不收」。
 - 还没在真手机上跑过（要作者用 iPhone 打开一次）。
+
+## 长期定位与后续规划：认知增量工作流（Draft）
+
+详细规格见 [docs/cognitive-delta-spec.md](./docs/cognitive-delta-spec.md)。
+
+- **定位演进**：演进为 AI 时代的「温和认知维护台（Gentle Recall & Triage Desk）」，继续守住 `Provider-agnostic`、`Zero-LLM` 与 `Markdown-first`，只做确定性筛选、候诊室分诊、加权复习与温和退场。
+- **开放 Markdown 契约（`Cognitive Delta v1`）**：
+  - 候诊室推荐 `Card Inbox/`（默认关闭，需加入 Flashcards `syncScope.excludedFolders` 并建议加入 Agent Deck `delegate.excludedDirs`），内置 24h 冷静期、14 天超期折叠「放凉了」与 Tutor 队列 7 条软上限，并通过 `Card Inbox/_dismissed.md`（`private: true`）做跨进程拒绝去重。
+  - 4 类 SRS 卡型标签 `#ct/term`、`#ct/contrast`、`#ct/correction`、`#ct/check` 与队列标签 `#ct/tutor`（问答卡上 `#ct/*` 置于 `#card` 之前；不回标存量旧卡）；首行末尾可附 `<!-- cw:src=...;cool=...;seen=...;reason=...;key=... -->`，晋升时整段剥离。
+- **路线图**：**V1a**（上游 Skill ESM 复用 Agent Deck `dream-evidence` / `context-core` 试跑，零改插件）→ **V1b**（Card Walk 落地卡型加权、双粒度候诊室、Tutor 复制、`uncard` 联动暂停与 `lapses` 水蛭提示）→ **V2**（探测 `agent-deck.api.delegate` 一键派发与旧卡唤醒）→ **V3**（脱离个人库的公开模板与温和体检）。
