@@ -5,7 +5,16 @@ import { ago, t } from "./i18n.js";
 export function renderSync(view) {
     const el = view.syncEl;
     if (!el?.isConnected) return;
-    const p = view.plugin, v = p.sync.statusView();
+    const p = view.plugin;
+    if (p.scheduler?.isLocal()) {
+        el.empty();
+        el.className = "cw-sync is-ok is-off";
+        const line = el.createDiv({ cls: "cw-sync-line" });
+        line.createSpan({ cls: "cw-dot" });
+        line.createSpan({ cls: "cw-sync-text", text: t("localModeStatus") });
+        return;
+    }
+    const v = p.sync.statusView();
     el.empty();
     el.className = `cw-sync is-${v.level}`;
     const line = el.createDiv({ cls: "cw-sync-line" });

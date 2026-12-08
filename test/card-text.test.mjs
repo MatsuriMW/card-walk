@@ -11,11 +11,13 @@ import {
     extractClozeBlanks,
     isBlockIdLine,
     isForeignText,
+    isReversedCard,
     listEnds,
     plain,
     stripBlockId,
     stripCardMarks,
     unCloze,
+    clozeNumbers,
 } from "../src/card-text.js";
 
 test("block id helpers strip, detect, and extract cleanly", () => {
@@ -84,4 +86,12 @@ test("cardMd and ctxMd normalize indentation and inject SELF_MARK", () => {
     const lines = ["- 父项", "  - 卡片 #card", "    - 答案", "  - 兄弟 ==高亮== ^q-2"];
     const out = ctxMd(lines, 0, 3, { line: 1, end: 2 }, "- 卡片\n\t- …");
     assert.equal(out, `- 父项\n  - 卡片${SELF_MARK}\n  \t- …\n  - 兄弟 ==高亮==`);
+});
+
+test("clozeNumbers and isReversedCard parse multi-cloze numbers and reverse card tags", () => {
+    assert.deepEqual(clozeNumbers("==a== and {{c3::b}} and {2:c} and ==d=="), [1, 2, 3]);
+    assert.equal(isReversedCard("- prompt #card-reverse"), true);
+    assert.equal(isReversedCard("- prompt #card/reverse"), true);
+    assert.equal(isReversedCard("- prompt #reversed"), true);
+    assert.equal(isReversedCard("- prompt #card"), false);
 });

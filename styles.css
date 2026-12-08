@@ -229,3 +229,4 @@
 .cw-src-link:hover { text-decoration: underline; }
 .cw-tutor-row { display: flex; flex-direction: column; gap: 4px; }
 .cw-subject.is-paused { opacity: .55; }
+.cw-ease-ivl { display: block; font-size: .78em; opacity: .68; line-height: 1.1; }

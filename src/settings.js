@@ -1,5 +1,6 @@
 import { Notice, PluginSettingTab, Setting } from "obsidian";
 import { parseCardTypes } from "./card-meta.js";
+import { isValidSubjectWeightsInput, isValidWeightsInput } from "./fsrs.js";
 import { t } from "./i18n.js";
 import { FX, fxVol } from "./fx.js";
 
@@ -99,13 +100,69 @@ export class CWSettings extends PluginSettingTab {
         tog(t("sLangG"), t("sLangGD"), "langGuess");
         text(t("sKnow"), t("sKnowD"), "knowledgeFolders");
 
-        new Setting(c).setName(t("sAnki")).setHeading();
-        tog(t("sAnkiR"), t("sAnkiRD"), "ankiReview");
-        text(t("sAnkiUrl"), "", "ankiUrl");
-        tog(t("sDurChk"), t("sDurChkD"), "durationCheck");
-        tog(t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
-        tog(t("sLog"), t("sLogD"), "reviewLog");
-        text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
+        new Setting(c).setName(t("sSched")).setHeading();
+        new Setting(c).setName(t("sSchedMode")).setDesc(t("sSchedModeD")).addDropdown((dd) => {
+            dd.addOption("anki", t("sSchedAnki")).addOption("local", t("sSchedLocal")).setValue(s.schedulerMode || "anki").onChange(async (v) => {
+                s.schedulerMode = v;
+                if (v === "local") await p.scheduler.init();
+                await save();
+                p.views().forEach((vw) => vw.render());
+                this.display();
+            });
+        });
+
+        if (s.schedulerMode === "local") {
+            new Setting(c).setName(t("sFsrsRet")).setDesc(t("sFsrsRetD")).addText((x) => x.setValue(String(s.fsrsRetention ?? 0.9)).onChange(async (v) => {
+                const n = parseFloat(v);
+                if (n >= 0.7 && n <= 0.97) { s.fsrsRetention = n; await save(); }
+            }));
+            num(t("sFsrsMax"), "", "fsrsMaxInterval", 1);
+            text(t("sFsrsLearn"), t("sFsrsLearnD"), "fsrsLearnSteps");
+            text(t("sFsrsRelearn"), t("sFsrsLearnD"), "fsrsRelearnSteps");
+            tog(t("sFsrsFuzz"), t("sFsrsFuzzD"), "fsrsFuzz");
+            tog(t("sFsrsBury"), t("sFsrsBuryD"), "fsrsBurySiblings");
+            text(t("sFsrsEasyDays"), t("sFsrsEasyDaysD"), "fsrsEasyDays");
+            const wArea = area(t("sFsrsWeights"), t("sFsrsWeightsD"), "fsrsWeights", 3);
+            wArea.inputEl.addEventListener("blur", () => { if (!isValidWeightsInput(wArea.getValue())) new Notice(t("sFsrsWeightsBad")); });
+            const swArea = area(t("sFsrsSubjWeights"), t("sFsrsSubjWeightsD"), "fsrsSubjectWeights", 3);
+            swArea.inputEl.addEventListener("blur", () => { if (!isValidSubjectWeightsInput(swArea.getValue())) new Notice(t("sFsrsSubjWeightsBad")); });
+            new Setting(c).setName(t("sExportRevlog")).setDesc(t("sExportRevlogD")).addButton((b) => b.setButtonText(t("sExportRevlogB")).onClick(async () => {
+                b.setDisabled(true);
+                try {
+                    const res = await p.scheduler.local.exportRevlogCsv();
+                    if (!res.count) { new Notice(t("exportRevlogEmpty")); return; }
+                    if (!p.mobile && typeof URL?.createObjectURL === "function") {
+                        const url = URL.createObjectURL(new Blob([res.csv], { type: "text/csv;charset=utf-8" }));
+                        const a = document.body.createEl("a", { attr: { href: url, download: `card-walk-revlog-${p.tracker.businessDay()}.csv` } });
+                        a.click(); a.remove();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }
+                    new Notice(t("exportRevlogOk", res));
+                } catch (e) { new Notice(t("exportRevlogFail", { e: e?.message || e })); }
+                finally { b.setDisabled(false); }
+            }));
+            if (!p.mobile) {
+                new Setting(c).setName(t("sImportAnki")).setDesc(t("sImportAnkiD")).addButton((b) => b.setButtonText(t("sImportAnkiB")).onClick(async () => {
+                    b.setDisabled(true);
+                    try {
+                        const res = await p.scheduler.local.importFromAnki();
+                        new Notice(t("importAnkiOk", res));
+                        p.views().forEach((vw) => vw.render());
+                    } catch (e) { new Notice(t("importAnkiFail", { e: e?.message || e })); }
+                    finally { b.setDisabled(false); }
+                }));
+            }
+            tog(t("sLog"), t("sLogD"), "reviewLog");
+            text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
+        } else {
+            new Setting(c).setName(t("sAnki")).setHeading();
+            tog(t("sAnkiR"), t("sAnkiRD"), "ankiReview");
+            text(t("sAnkiUrl"), "", "ankiUrl");
+            tog(t("sDurChk"), t("sDurChkD"), "durationCheck");
+            tog(t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
+            tog(t("sLog"), t("sLogD"), "reviewLog");
+            text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
+        }
 
         new Setting(c).setName(t("sFx")).setHeading();
         tog(t("sSound"), t("sSoundD"), "fxSound");

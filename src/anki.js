@@ -242,10 +242,12 @@ export class AnkiClient {
         };
     }
 
+    hasFreshPacingCache() { return !!(this.pacingCache && Date.now() - this.pacingCache.at < PACING_TTL_MS); }
+
     async recentAddedCount(vaultNids) {
         if (this.plugin.mobile) return null;
+        if (this.hasFreshPacingCache()) return this.pacingCache.count;
         const c = this.pacingCache;
-        if (c && Date.now() - c.at < PACING_TTL_MS) return c.count;
         if (this.pacingLoading) return c?.count ?? null;
         this.pacingLoading = true;
         try {

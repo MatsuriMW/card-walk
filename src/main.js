@@ -6,6 +6,7 @@ import { AnkiClient } from "./anki.js";
 import { SubjectIndex } from "./subjects.js";
 import { CardPool } from "./pool.js";
 import { ReviewTracker, todayKey } from "./tracker.js";
+import { SchedulerRouter } from "./scheduler.js";
 import { SyncManager } from "./relay.js";
 import { FX, fxVol } from "./fx.js";
 import { CardView } from "./view.js";
@@ -22,14 +23,22 @@ export default class CardWalk extends Plugin {
         this.poolService = new CardPool(this);
         this.tracker = new ReviewTracker(this);
         this.sync = new SyncManager(this);
-        if (this.mobile) this.sync.initMobileSnap();
+        this.scheduler = new SchedulerRouter(this);
+        await this.scheduler.init();
+        if (this.mobile && !this.scheduler.isLocal()) this.sync.initMobileSnap();
 
         this.registerView(VIEW, (leaf) => new CardView(leaf, this));
         this.registerHoverLinkSource(VIEW, { display: t("viewTitle"), defaultMod: true });
         this.addSettingTab(new CWSettings(this.app, this));
         this.addRibbonIcon("layers", t("open"), () => this.openView(true));
         this.addCommand({ id: "open", name: t("open"), callback: () => this.openView(true) });
-        this.addCommand({ id: "sync-now", name: t("syncNow"), callback: () => this.sync.poll(true) });
+        this.addCommand({
+            id: "sync-now", name: t("syncNow"),
+            callback: async () => {
+                if (this.scheduler.isLocal()) { await this.scheduler.flush(); new Notice(t("localSaved")); }
+                else this.sync.poll(true);
+            },
+        });
 
         this.app.workspace.onLayoutReady(async () => {
             const today = todayKey();
@@ -55,15 +64,17 @@ export default class CardWalk extends Plugin {
 
     flushPending() {
         this.ankiClient?.flushPending();
+        this.scheduler?.flush().catch((e) => console.warn("[card-walk] flush scheduler", e));
         this.tracker?.flush();
     }
 
     viewClosed() {
         this.flushPending();
-        this.sync?.poll();
+        if (!this.scheduler?.isLocal()) this.sync?.poll();
     }
 
     startSync() {
+        if (this.scheduler?.isLocal()) return;
         const tick = () => this.sync.loopTick();
         try {
             const url = URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 2500)"], { type: "text/javascript" }));

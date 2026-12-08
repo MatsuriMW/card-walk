@@ -6,7 +6,9 @@ export const BLOCK_ID_CAPTURE_RE = /(?:^|\s)\^([\w-]+)\s*$/;
 
 export const CARD_TAG_DETECT_RE = /#(card|flashcard|reversed)\b/i;
 export const CARD_TAG_FULL_RE = /#(card|flashcard|reversed)(-reminder|-reverse|\/reverse)?(?![\w-])/i;
+export const REVERSED_CARD_RE = /#(reversed|(?:card|flashcard)(?:-reverse|\/reverse))(?![\w-])/i;
 export const CARD_TAG_STRIP_RE = /\s*#(card|flashcard|reversed)(-reminder|-reverse|\/reverse)?(?![\w-])/gi;
+export const isReversedCard = (text) => REVERSED_CARD_RE.test(String(text || ""));
 
 export const CLOZE_DETECT_RE = /==[^=\s][^=\n]*==|\{\{c\d+::/;
 export const CLOZE_SPAN_RE = /\{\{c(\d+)::((?:(?!::|\}\})[\s\S])*?)(?:::[^}]*)?\}\}|\{(\d+):([^{}\n]*?)\}|==([^=\n]+)==/g;
@@ -52,6 +54,15 @@ export const unCloze = (s) =>
 
 export const extractClozeBlanks = (text) =>
     [...String(text).matchAll(CLOZE_SPAN_RE)].map((m) => (m[2] ?? m[4] ?? m[5] ?? "").trim());
+
+export function clozeNumbers(text) {
+    let auto = 0;
+    const nums = new Set();
+    for (const m of String(text).matchAll(CLOZE_SPAN_RE)) {
+        nums.add(m[1] ? +m[1] : m[3] ? +m[3] : ++auto);
+    }
+    return [...nums].sort((a, b) => a - b);
+}
 
 export function isForeignText(text, hasLinks) {
     const blanks = extractClozeBlanks(text);

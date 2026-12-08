@@ -84,6 +84,7 @@ export default [
             "src/utils.js",
             "src/card-meta.js",
             "src/card-text.js",
+            "src/fsrs.js",
             "src/i18n.js",
             "src/subjects.js",
         ],

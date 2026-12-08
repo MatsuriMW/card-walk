@@ -23,6 +23,10 @@ export const ONLINE_MS = 150 * 1000;
 export const POOL_TTL_MS = 10 * 60 * 1000;
 export const DUE_TTL_MS = 2 * 60 * 1000;
 export const PACING_TTL_MS = 10 * 60 * 1000;
+export const FSRS_SAVE_DEBOUNCE_MS = 1500;
+export const FSRS_REVLOG_CAP = 50000;
+export const FSRS_STATE_FILE = "fsrs-state.json";
+export const FSRS_REVLOG_FILE = "fsrs-revlog.csv";
 export const INBOX_STALE_DAYS = 14;
 export const INBOX_BADGE_CAP = 10;
 export const REVIEW_DAYS_TTL_MS = 5 * 60 * 1000;
@@ -77,4 +81,14 @@ export const DEFAULTS = {
     inboxInsertBefore: "",
     leechThreshold: 4,
     pausedSubjects: [],
+    schedulerMode: "anki",
+    fsrsRetention: 0.9,
+    fsrsMaxInterval: 36500,
+    fsrsLearnSteps: "1m, 10m",
+    fsrsRelearnSteps: "10m",
+    fsrsWeights: "",
+    fsrsSubjectWeights: "",
+    fsrsEasyDays: "",
+    fsrsBurySiblings: false,
+    fsrsFuzz: true,
 };

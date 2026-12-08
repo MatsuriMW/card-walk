@@ -217,7 +217,7 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 |---|---|---|---|
 | **V1a / V1a++（上游）** | 已落地并验证：人脑侧认知提问与 Dream AI 侧记忆（`ai-memory-review`）彻底分离 | `Cognitive Delta v1` 契约；`Card Inbox` 目录隔离；`daily-delta` Skill（三端原始会话追问 + `昨天的问题` + 显式手标 + Dream 3 席保底 + `classifyDreamSide` AI/人脑分侧）；`vault-flashcard` `--draft` 与 `verify.sh` | 试跑 7 天：噪音可控、日均 `<= 1–2` 张（每周 `<= 10` 张） |
 | **V1b（插件侧 V1b-1 + 轻量 V1b-2）** | 已实现并验证：`card-walk` 完整 SRS + 候诊室审批 + 水蛭/Tutor 联动 | `src/card-meta.js`、`src/inbox.js`、`src/sync-panel.js`、`src/triage-view.js` 与 `pool/anki/view/settings/i18n` 升级（`#ct/*` & `cw:` 清洗、`pool.inbox` 隔离、卡型加权、水蛭提示、选择性暂停、稳态估算、待审与 Tutor 队列交互隔离） | `npm run check`（50/50 通过）、`oxlint` 0 报错、`redact.py --check` 通过、实库 E2E 零泄露零报错 |
-| **V2（双向闭环）** | 已实现核心闭环：免复制一键派发 Tutor、旧卡定位引用、跨端水蛭同步与学科休眠 | `card-walk` 探测 `agent-deck.api.delegate` 派发 Tutor（无或失败退回剪贴板）、`cw:snap.lapses` 同步手机端水蛭检测、`pausedSubjects` 学科休眠；`daily-delta` `vaultCheck.existingCardRef` 输出已有卡片行号 | 单测全绿，实库 E2E 零报错 |
+| **V2（双向闭环 + 独立运行）** | 已实现核心闭环：免复制派发 Tutor、旧卡定位引用、跨端水蛭同步、学科休眠与统一排程层（内置 FSRS-6/5 可脱离 Anki 独立运行） | `card-walk` 统一 `SchedulerRouter` + `fsrs.js`/`local-scheduler.js`（多挖空/正反双卡/水蛭/`added:14`/Anki 导入）、`agent-deck.api.delegate` 派发、`cw:snap.lapses`、`pausedSubjects`；`daily-delta` `vaultCheck.existingCardRef` | 单测全绿，实库 E2E 零报错 |
 | **V3（公开生态）** | 脱离个人库的社区标准工具链 | 通用接入文档与模板；温和认知体检 | 不装 Agent Deck 也可 5 分钟上手 |
 
 - **已知上游限制**：

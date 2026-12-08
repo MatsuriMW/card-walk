@@ -3,6 +3,7 @@ import { POOL_TTL_MS, RECENT_HALF_LIFE_MS } from "./constants.js";
 import { CARD_TAG_DETECT_RE, CLOZE_DETECT_RE, LIST_PREFIX_RE, cardText, extractClozeBlanks, isForeignText, listEnds, plain, stripBlockId, stripCardMarks } from "./card-text.js";
 import { detectCardType, isTutorQueueLine, parseCardTypes, parseCwMeta, stripCognitiveMarks } from "./card-meta.js";
 import { escapeRe, posNum, sleep, split, trimSlashes, withTrailingSlash } from "./utils.js";
+import { restoreExact, swapExactBlock } from "./vault-edit.js";
 
 const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 export const allCards = (pool) => [...(pool?.card || []), ...(pool?.cloze || [])];
@@ -195,43 +196,39 @@ export class CardPool {
         const p = this.plugin, s = p.settings;
         const recent = posNum(s.recentBoost), link = posNum(s.linkBoost), late = posNum(s.dueBoost), now = Date.now();
         const hot = new Set(split(s.boostLinks).map((x) => x.toLowerCase()));
+        const keyOf = (it) => (p.scheduler ? p.scheduler.noteKey(it) : p.ankiClient.nidOf(it));
         return (it) =>
             (1 + (recent - 1) * Math.pow(0.5, Math.max(0, now - it.at) / RECENT_HALF_LIFE_MS))
             * (it.links?.some((x) => hot.has(x)) ? link : 1)
             * posNum(s.subjectBoost?.[p.subjects.of(it)])
             * (it.type ? posNum(s.typeBoost?.[it.type], 0.1, 1) : 1)
-            * (late > 1 ? Math.pow(late, notes?.late.get(p.ankiClient.nidOf(it)) || 0) : 1);
+            * (late > 1 ? Math.pow(late, notes?.late.get(keyOf(it)) || 0) : 1);
     }
 
     // 把一张卡变回普通文字：改之前核对原文没变；返回撤销回调交由视图展示通知
     async uncard(it) {
         const next = stripCardMarks(it.text, it.kind);
         if (next == null) return { ok: false, reason: "noMark" };
-        const swap = async (from, to) => {
-            let ok = false;
-            await this.plugin.app.vault.process(it.file, (data) => {
-                const L = data.split("\n"), n = from.split("\n").length;
-                if (L.slice(it.line, it.line + n).join("\n") !== from) return data;
-                L.splice(it.line, n, ...to.split("\n"));
-                ok = true;
-                return L.join("\n");
-            });
-            return ok;
-        };
-        if (!(await swap(it.text, next))) return { ok: false, reason: "changed" };
+        const vault = this.plugin.app.vault;
+        const res = await swapExactBlock(vault, it.file, it.line, it.text, next);
+        if (!res.ok) return { ok: false, reason: "changed" };
         this.cache = null;
-        let ankiRes = null;
-        const canSuspend = !this.plugin.mobile && this.plugin.settings.ankiReview && typeof this.plugin.ankiClient?.suspendNote === "function";
-        const nid = canSuspend ? this.plugin.ankiClient.nidOf(it) : null;
-        if (nid) {
-            try { ankiRes = await this.plugin.ankiClient.suspendNote(nid); } catch { /* Anki 未开或不可达：仍保留笔记去卡 */ }
+        let schedRes = null;
+        if (this.plugin.scheduler) {
+            try { schedRes = await this.plugin.scheduler.suspendNote(it); } catch { /* 排程不可达仍保留笔记去卡 */ }
+        } else {
+            const canSuspend = !this.plugin.mobile && this.plugin.settings.ankiReview && typeof this.plugin.ankiClient?.suspendNote === "function";
+            const nid = canSuspend ? this.plugin.ankiClient.nidOf(it) : null;
+            if (nid) {
+                try { schedRes = await this.plugin.ankiClient.suspendNote(nid); } catch { /* Anki 未开或不可达 */ }
+            }
         }
         return {
             ok: true,
             undo: async () => {
-                if (!(await swap(next, it.text))) return false;
-                if (ankiRes?.undo) {
-                    try { await ankiRes.undo(); } catch { /* Anki 不可达时不影响恢复笔记 */ }
+                if (!(await restoreExact(vault, it.file, res.after, res.before))) return false;
+                if (schedRes?.undo) {
+                    try { await schedRes.undo(); } catch { /* 排程不可达时不影响恢复笔记 */ }
                 }
                 this.cache = null;
                 return true;
