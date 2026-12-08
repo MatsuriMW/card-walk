@@ -82,6 +82,7 @@ export default [
         files: [
             "src/constants.js",
             "src/utils.js",
+            "src/card-meta.js",
             "src/card-text.js",
             "src/i18n.js",
             "src/subjects.js",

@@ -1,5 +1,5 @@
 import { Notice, requestUrl } from "obsidian";
-import { ANKI_LIVE, ANKI_SYNC_TIMEOUT_MS, ANKI_TIMEOUT_MS, DUE_TTL_MS, REVIEW_DAYS_TTL_MS, SYNC_DEBOUNCE_MS } from "./constants.js";
+import { ANKI_LIVE, ANKI_SYNC_TIMEOUT_MS, ANKI_TIMEOUT_MS, DUE_TTL_MS, PACING_TTL_MS, REVIEW_DAYS_TTL_MS, SYNC_DEBOUNCE_MS } from "./constants.js";
 import { t } from "./i18n.js";
 import { extractBlockId } from "./card-text.js";
 import { trimSlash, withTimeout } from "./utils.js";
@@ -11,6 +11,8 @@ export class AnkiClient {
         this.dueCache = null;
         this.reviewDaysCache = null;
         this.reviewDaysLoading = false;
+        this.pacingCache = null;
+        this.pacingLoading = false;
         this.syncTimer = null;
     }
 
@@ -198,6 +200,67 @@ export class AnkiClient {
             return false;
         } finally {
             this.reviewDaysLoading = false;
+        }
+    }
+
+    async suspendNote(nid) {
+        const ids = await this.anki("findCards", { query: `nid:${nid}` });
+        if (!ids?.length) return { suspendedIds: [], undo: async () => true };
+        const info = await this.anki("cardsInfo", { cards: ids });
+        const activeIds = (info || []).filter((x) => x.queue !== -1).map((x) => x.cardId);
+        if (activeIds.length) {
+            await this.anki("suspend", { cards: activeIds });
+            this.invalidateDue();
+        }
+        return {
+            suspendedIds: activeIds,
+            undo: async () => {
+                if (activeIds.length) {
+                    await this.anki("unsuspend", { cards: activeIds });
+                    this.invalidateDue();
+                }
+                return true;
+            },
+        };
+    }
+
+    async suspendCard(cardId) {
+        await this.anki("suspend", { cards: [cardId] });
+        this.invalidateDue();
+        return {
+            undo: async () => {
+                await this.anki("unsuspend", { cards: [cardId] });
+                this.invalidateDue();
+                return true;
+            },
+        };
+    }
+
+    async recentAddedCount(vaultNids) {
+        if (this.plugin.mobile) return null;
+        const c = this.pacingCache;
+        if (c && Date.now() - c.at < PACING_TTL_MS) return c.count;
+        if (this.pacingLoading) return c?.count ?? null;
+        this.pacingLoading = true;
+        try {
+            const ids = await this.anki("findCards", { query: "added:14" });
+            if (!ids?.length) {
+                this.pacingCache = { at: Date.now(), count: 0 };
+                return 0;
+            }
+            const info = await this.anki("cardsInfo", { cards: ids });
+            const nids = new Set();
+            for (const card of info || []) {
+                const nid = Number(card.note);
+                if (nid && (!vaultNids || vaultNids.has(nid))) nids.add(nid);
+            }
+            this.pacingCache = { at: Date.now(), count: nids.size };
+            return nids.size;
+        } catch {
+            this.pacingCache = { at: Date.now() - (PACING_TTL_MS - 60 * 1000), count: null };
+            return null;
+        } finally {
+            this.pacingLoading = false;
         }
     }
 }

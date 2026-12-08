@@ -1,4 +1,5 @@
 import { Notice, PluginSettingTab, Setting } from "obsidian";
+import { parseCardTypes } from "./card-meta.js";
 import { t } from "./i18n.js";
 import { FX, fxVol } from "./fx.js";
 
@@ -109,5 +110,32 @@ export class CWSettings extends PluginSettingTab {
                 setTimeout(() => FX.down(fxVol(s)), 1500);
                 setTimeout(() => FX.erase(fxVol(s)), 2400);
             }));
+
+        new Setting(c).setName(t("sCog")).setHeading();
+        const typeArea = area(t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);
+        typeArea.inputEl.addEventListener("change", () => { p.poolService.cache = null; });
+        const typeBox = c.createDiv();
+        const fillTypeBoost = () => {
+            typeBox.empty();
+            const rules = parseCardTypes(s.cardTypes);
+            if (!rules.length) return;
+            new Setting(typeBox).setName(t("sTypeBoost")).setDesc(t("sTypeBoostD"));
+            for (const r of rules) {
+                new Setting(typeBox).setName(`${r.name} (${r.tag})`).addText((x) => x.setValue(String(s.typeBoost?.[r.name] ?? 1)).onChange(async (v) => {
+                    const n = parseFloat(v);
+                    if (n >= 0.1) { (s.typeBoost ||= {})[r.name] = n; await save(); }
+                }));
+            }
+        };
+        typeArea.inputEl.addEventListener("blur", fillTypeBoost);
+        fillTypeBoost();
+        new Setting(c).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
+            s.inboxFolder = v;
+            p.poolService.cache = null;
+            await save();
+        }));
+        text(t("sPromoteTarget"), t("sPromoteTargetD"), "inboxPromoteTarget");
+        text(t("sInsertBefore"), t("sInsertBeforeD"), "inboxInsertBefore");
+        num(t("sLeech"), t("sLeechD"), "leechThreshold", 0);
     }
 }

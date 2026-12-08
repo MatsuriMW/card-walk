@@ -1,95 +1,45 @@
-# Card Walk（刷卡）设计稿
+# Card Walk（刷卡）设计文档
 
-2026-10-29 从「第二大脑」拆出来。目标：以后能单独上架社区插件市场，所以从一开始就按公开插件写。
+Obsidian 侧栏刷卡与温和认知维护台，按社区公开插件标准设计：零 Node / Electron 依赖、中英双语（`zh` / `en`）、个人配置默认留空、`Provider-agnostic`、`Zero-LLM`、`Markdown-first`。
 
-## 它做什么
+## 核心能力
 
-从库里抽 `#card` 卡片和 `==挖空==`，在侧栏一张张刷：先看问题，揭开，按「重来 / 困难 / 良好 / 简单」作答。排程用 Anki（经 AnkiConnect），卡片和 Anki 笔记的对应读 Flashcards 插件写在笔记属性 `flashcards` 里的「块 id → nid」。手机上也能刷，进度经云端中转实时传给电脑上的 Anki。
+- **抽卡与 Anki 排程**：扫描库内 `#card` 卡片与 `==挖空==` 列表块（读取 Flashcards 插件写在 frontmatter `flashcards` 中的「块 ID → `nid`」），在侧栏按「重来 / 困难 / 良好 / 简单」作答并经 AnkiConnect 写回真实复习耗时。
+- **可选手机实时同步**：直连用户自建的 Upstash Redis REST `/pipeline`（零自建后端），手机端可看卡作答并在电脑在线后自动补进 Anki；未填同步配置时电脑端照常使用。
+- **可选语义归学科**：按双链与目录规则归类；若安装 `second-brain-local` 则可复用其 `embedCached` 做兜底语义归类。
+- **认知增量闭环（Cognitive Delta v1）**：支持 `#ct/*` 卡型分层加权、候诊室「待审」审批、`Tutor` 队列、水蛭卡 `lapses` 提醒与选择性暂停（完整规格见 [docs/cognitive-delta-spec.md](./docs/cognitive-delta-spec.md)）。
 
-第二大脑留下：Wiki 漫步、Wiki 回看、孤岛笔记、写作模式、库周报。按意思归学科要用向量，装了第二大脑就借它的（`sb.embedCached`），没装就只按规则归。
+## 分层架构（`src/*.js`）
 
-## 同步：要解决的问题
+- **L0 纯逻辑**（零 `obsidian` / `@codemirror/*` / DOM 依赖）：`constants.js`、`utils.js`、`card-meta.js`、`card-text.js`、`i18n.js`、`subjects.js`。
+- **L1 服务层**：`anki.js`、`inbox.js`、`pool.js`、`tracker.js`、`relay.js`。
+- **L2 视图与交互**：`fx.js`、`dom.js`、`focus.js`、`sync-panel.js`、`triage-view.js`、`view.js`、`settings.js`。
+- **L3 入口**：`main.js`。
+- **硬约束**：`test/arch.test.mjs` 强制所有模块声明于 `LAYERS`、严格无环、单文件 `<= 450` 行、双语键完全对称且无未使用键。
 
-原来的做法：电脑把 Anki 快照写成库里的文件，手机作答也写成文件，靠 iCloud 来回传。用户刷卡时心里没底：
-- 手机上这张卡的进度是不是最新的？是不是在刷一张电脑上已经答过的旧卡？
-- 手机上答的那几张，到底进 Anki 了没有？
+## Upstash 实时同步协议
 
-iCloud 什么时候传、传没传到，两边都看不见。所以：**换一条能实时到的通道，并且把每一步摆在界面上。**
+仅上传卡号、作答等级、时间戳、设备名与 Anki 进度快照（卡号集合），**绝不上传卡片正文**。
 
-## 通道
+| 键（前缀 `cw:`） | 类型 | 写入方 | 用途 |
+|---|---|---|---|
+| `cw:hb` | hash (`devId -> JSON`) | 各端 | 设备心跳（`{ name, kind, at, anki }`） |
+| `cw:snap` / `cw:snapv` | string | 电脑端 | Anki 到期/新卡/学习中/每日复习快照及版本号 |
+| `cw:ans` | hash (`ansId -> JSON`) | 手机建 / 电脑改 | 作答状态队列 `{ cid, ease, at, dev, state, ivl, err, doneAt }` |
+| `cw:goal` | hash (`devId -> JSON`) | 各端 | 各设备每日刷卡计数 |
 
-插件直接调 Upstash Redis 的 REST 接口（`/pipeline`，一次请求带多条命令），不经过自己写的服务端。
-- 公开以后，别人自己开一个免费 / 按量的 Upstash 库，把 REST 地址和 token 填进设置就能用，不用部署任何代码。
-- 作者本人的库开在 Upstash 官网的免费档（东京，GCP asia-northeast1）。本来想从 Vercel Marketplace 开，但那边的 Upstash 只有按量 / 固定月费，没有免费档。
-- 上传的只有卡号、作答等级、时间、设备名和 Anki 状态快照（卡号列表），**不传卡片内容**。
-- token 存在插件设置里（data.json），两台设备都要填；用 Obsidian Sync / iCloud 同步设置的话填一次就够。
+- **状态流转**：`queued` → `applying` → `applied` / `rejected`。
+- **核心不变量**：手机重发使用 `HSETNX`，绝不覆写电脑已标 `applied` 的记录；超过 5 分钟滞留在 `applying` 的条目通过 `getReviewsOfCards` 对账后补写或确认；同一张卡按作答时间顺序回放；`applied` / `rejected` 保留 7 天后清理。
 
-键（前缀 `cw:`）：
+## 轮询节奏与状态可见性
 
-| 键 | 类型 | 谁写 | 内容 |
-| -- | -- | -- | -- |
-| `cw:hb` | hash 设备 id → JSON | 各设备自己 | 心跳：`{ name, kind: desktop / mobile, at, anki }`，anki = 这台电脑上 Anki 开着没有 |
-| `cw:snap` / `cw:snapv` | string | 电脑 | Anki 快照（卡号、今天到期 / 新卡 / 学习中、每天复习数、学科）和它的版本号 |
-| `cw:ans` | hash 作答 id → JSON | 手机建（HSETNX），电脑改状态 | `{ cid, ease, at, dev, state, ivl, err, doneAt }` |
-| `cw:goal` | hash 设备 id → JSON | 各设备自己 | 这台设备每天刷了几张，凑出两边合计的每日进度 |
+- **手机端**：前台打开面板每 5 秒轮询；作答立即上传，断网暂存 `localStorage`（不写库）待联网自动补传。
+- **电脑端**：按手机心跳活跃度自适应 5s / 30s / 60s 轮询（Web Worker 驱动防止后台定时节流）；Anki 变更 2 秒后触发快照增量检查，另每 10 分钟对账，版本号一致时不重复下载。
+- **顶部状态条**：三态圆点（绿正常 / 黄排队或离线 / 红异常）+ 展开可见设备在线情况与每条作答三步胶囊（**已记 → 中转 → Anki**）。
 
-作答的状态：`queued`（到了中转站）→ `applying`（电脑正在写 Anki）→ `applied`（进了 Anki，带上新的间隔）/ `rejected`（Anki 不收，比如卡删了）。
+## 认知增量工作流（V1a++ & V1b 已落地）
 
-- 手机重发用 HSETNX，不会把电脑已经改成 applied 的条目改回 queued（否则会重复作答）。
-- 电脑写 Anki 前先标 applying，写完标 applied。卡在 applying 超过 5 分钟的（写到一半崩了），查这张卡的 Anki 复习记录：标 applying 之后有记录就算 applied，没有再补写。
-- 按手机上作答的先后补写（同一张卡「重来」后又答一次，要按顺序进 Anki）。
-- applied / rejected 超过 7 天的删掉。
-
-## 节奏（实时 + 省命令数）
-
-- 手机：刷卡面板开着、App 在前台时每 5 秒轮询一次；作答当场推。网络断了作答先存本机（localStorage，不进库，不走 iCloud），联网后自动补推。
-- 电脑：手机最近 3 分钟有心跳（在刷）时每 5 秒一次；手机半小时内来过每 30 秒；否则每 60 秒。每次轮询顺带把待补的作答写进 Anki、标状态。
-- 电脑窗口在后台时 setTimeout / setInterval 会被压到约一分钟一次，定时器放在 Web Worker 里发消息唤醒（另挂一个普通定时器兜底）。
-- 代价：电脑闲着时要等下一次轮询才发现手机上线，所以打开面板后的第一次作答最慢约一分钟才进 Anki，之后约 5 秒。真库实测：电脑闲着时第一次作答 19.7 秒走完三步。要再快得换推送（Upstash 的 REST 发布订阅 / SSE），先不做。
-- 快照：电脑上 Anki 一有变动（电脑上作答、补写了手机的作答）2 秒后推一次；另外每 10 分钟对一次（Anki 里直接复习的也能带上）。内容没变就不推，版本号不变，手机就不重新下载。
-- 估算：每次轮询 5 条命令左右。电脑 24 小时开着、手机很久不来时每天约 7 千次；手机在刷的半小时里两边一共约 4 千次。免费档每月 50 万次够用；超了是被限流，不会扣钱。
-- 快照约 200 KB（作者库 3400 多条笔记的卡号），只有内容变了才推、手机只在版本号变了才下载。免费档单次请求上限 1 MB，库再大一倍也够；再大要压缩或只传增量。
-
-## 界面：每一步都看得见
-
-刷卡面板顶上一条同步状态（两边都有），点开是明细：
-
-- 手机：
-  - 🟢「电脑在线 · Anki 开着 · 进度 3 秒前对齐」——这时手机上的卡就是 Anki 里的最新状态。
-  - 🟡「电脑 2 小时前下线 · 用的是那时的进度」——电脑没开就没人改 Anki，进度仍然是准的；手机上答的先排队，电脑上线后补进去。
-  - 🟡「电脑在线，但 Anki 没开」——作答排队，Anki 一开就补。
-  - 🔴「连不上中转站 · 3 张存在本机」——联网后自动传。
-- 电脑：「手机 5 秒前在刷 · 今天从手机补进 Anki 12 张」/「中转站正常 · 快照 1 分钟前推过」/ 连不上时红色。
-- 手机上每次作答在明细里有三格：**手机已记 → 已到中转 → 已进 Anki（3 天后）**，实时变色。顶上汇总「手机上今天答 12 张：已进 Anki 10 · 等电脑 2」。
-- 防刷旧卡：手机每次拿到新快照，就重算面板上每张卡能不能答。刚在电脑上答掉的卡标「电脑上刚答过」，按钮变灰。电脑补写了手机的作答后，电脑面板上的卡也重查一遍 Anki。
-- 没填中转站：电脑上照常用 Anki；手机上能看卡，不能作答，提示去设置里填。
-
-## 上架要准备的
-
-- 界面中英文，跟着 Obsidian 的语言。
-- 默认值不带作者自己的东西：学科、加权双链、私密链接、语言类规则默认空；日记文件夹默认跟核心「日记」插件；复习计时写日记默认关。作者的值在迁移时搬进自己的 data.json。
-- 不用 Node / Electron（手机能跑，审核好过）：不再有「打开 Anki」按钮（原来用 `open -a Anki`）。
-- 复习计时那一行的格式可设置；作者的螺旋日程按「复习卡片 N 张」认，作者库里保持中文格式。
-- README 写清楚：依赖 Anki + AnkiConnect（作答）、Flashcards 插件（卡片 ↔ Anki 笔记的对应）、Upstash（可选，手机同步），以及传了哪些数据。
-
-## 迁移（作者库）
-
-- 第二大脑 data.json 里刷卡相关的设置搬过来；`second-brain-local/sync/` 里没补完的手机作答先补完，然后这个目录不再用。
-- 依赖第二大脑刷卡的：nautilus-notify 的 `pushCards`（调 `anki()`）改成找 card-walk；hotkey-atlas 的刷卡按键登记挪到 card-walk 名下。
-- 螺旋日程按日记里「复习卡片 N 张」那一行画图：格式不变，不用改。
-
-## 验证过的（2026-10-29）
-
-- 本机模拟 Upstash 接口，「手机模式」和「电脑模式」各一份插件对跑（电脑那份的 answerCards 换成只记录的桩）：作答 → 已到中转 → 电脑写进 Anki → 手机看到「已进 Anki · 3 天后」；断网时作答存本机、标红，恢复后自动补传，不重复作答；电脑心跳停了显示「电脑 2 小时前下线」；快照里这条笔记的卡全不再是新卡 / 到期时，手机面板上那张当场变灰、收掉按钮。
-- 真 Upstash：管道接口的返回格式和插件实现一致；用一张 Anki 里没有的假卡号从「手机」作答，电脑上正式的插件取下来交给真 Anki，被拒收，手机上显示「Anki 不收」。
-- 还没在真手机上跑过（要作者用 iPhone 打开一次）。
-
-## 长期定位与后续规划：认知增量工作流（Draft）
-
-详细规格见 [docs/cognitive-delta-spec.md](./docs/cognitive-delta-spec.md)。
-
-- **定位演进**：演进为 AI 时代的「温和认知维护台（Gentle Recall & Triage Desk）」，继续守住 `Provider-agnostic`、`Zero-LLM` 与 `Markdown-first`，只做确定性筛选、候诊室分诊、加权复习与温和退场。
-- **开放 Markdown 契约（`Cognitive Delta v1`）**：
-  - 候诊室推荐 `Card Inbox/`（默认关闭，需加入 Flashcards `syncScope.excludedFolders` 并建议加入 Agent Deck `delegate.excludedDirs`），内置 24h 冷静期、14 天超期折叠「放凉了」与 Tutor 队列 7 条软上限，并通过 `Card Inbox/_dismissed.md`（`private: true`）做跨进程拒绝去重。
-  - 4 类 SRS 卡型标签 `#ct/term`、`#ct/contrast`、`#ct/correction`、`#ct/check` 与队列标签 `#ct/tutor`（问答卡上 `#ct/*` 置于 `#card` 之前；不回标存量旧卡）；首行末尾可附 `<!-- cw:src=...;cool=...;seen=...;reason=...;key=... -->`，晋升时整段剥离。
-- **路线图**：**V1a**（上游 Skill ESM 复用 Agent Deck `dream-evidence` / `context-core` 试跑，零改插件）→ **V1b**（Card Walk 落地卡型加权、双粒度候诊室、Tutor 复制、`uncard` 联动暂停与 `lapses` 水蛭提示）→ **V2**（探测 `agent-deck.api.delegate` 一键派发与旧卡唤醒）→ **V3**（脱离个人库的公开模板与温和体检）。
+- **目录与标签契约**：`inboxFolder`（默认空，关闭该功能）与主卡池/Anki/快照彻底隔离，跳过 `_*.md`；支持 4 类 `#ct/*` 标签（问答卡中置于 `#card` 之前）及单行 `<!-- cw:src=...;cool=...;seen=...;reason=...;key=... -->` 元数据，收进正式笔记时整段剥离（保留前后 `^block-id`）。
+- **候诊室「待审」与 `Tutor` 队列**：展示顶格块摘要与原出处跳转（库内块号优先、会话 ID 复制剪贴板），提供「收进 / 放过 / 转 Tutor / 延后 1 天」与 14 天折叠「放凉了」，双文件校验且不静默新建缺失日记；两页签均禁用聚焦与刷卡快捷键，不计入当日目标与计时。
+- **温和退场与水蛭回炉**：揭开后提供 `uncard()`（仅对原未暂停卡片调 Anki `suspend`，撤销仅恢复该批 ID）；`cardsInfo.lapses >= leechThreshold` 时提示「复制给 Tutor / 先暂停单卡 / 不再制卡」；桌面端每 10 分钟采样 `added:14` 与本库交集估算稳态排满趋势。
+- **后续演进（V2 / V3）**：探测 `agent-deck.api.delegate` 免复制派发 Tutor、活跃概念唤醒旧卡、学科休眠开关与公开社区模板。

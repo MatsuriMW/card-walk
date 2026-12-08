@@ -78,15 +78,26 @@ export class ReviewTracker {
     }
 
     // 日记路径和「今天」：装了螺旋日程（nautilus-spiral）就跟它一致（凌晨分界前算前一天），否则按核心「日记」插件的设置
-    journalPath(ts) {
-        const ns = this.plugin.app.plugins.plugins["nautilus-spiral"];
-        if (ns?.today && ns?.journalPath) {
-            const cut = ns.settings?.dayCutoff ?? 0, m = moment(ts);
+    businessMoment(ts = Date.now()) {
+        const ns = this.plugin.app.plugins?.plugins?.["nautilus-spiral"];
+        const m = moment(ts);
+        if (ns?.settings?.dayCutoff != null || (ns?.today && ns?.journalPath)) {
+            const cut = ns.settings?.dayCutoff ?? 0;
             if (m.hours() * 60 + m.minutes() < cut * 60) m.subtract(1, "day");
-            return ns.journalPath(m.startOf("day"));
         }
+        return m.startOf("day");
+    }
+
+    businessDay(ts = Date.now()) {
+        return this.businessMoment(ts).format("YYYY-MM-DD");
+    }
+
+    journalPath(ts) {
+        const ns = this.plugin.app.plugins?.plugins?.["nautilus-spiral"];
+        const m = this.businessMoment(ts);
+        if (ns?.today && ns?.journalPath) return ns.journalPath(m);
         const { folder, format } = this.plugin.poolService.dailyCfg();
-        return (folder ? folder + "/" : "") + moment(ts).format(format) + ".md";
+        return (folder ? folder + "/" : "") + m.format(format) + ".md";
     }
 
     async flush() {

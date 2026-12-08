@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CardPool } from "../src/pool.js";
+import { allCards, CardPool } from "../src/pool.js";
 import { DEFAULTS } from "../src/constants.js";
 import { initI18n } from "../src/i18n.js";
 
@@ -196,4 +196,60 @@ test("CardPool.uncard removes card marks, clears cache, supports undo, and abort
 
     const unmarked = await poolService.uncard({ kind: "card", file, line: 0, text: "- No mark here" });
     assert.deepEqual(unmarked, { ok: false, reason: "noMark" });
+});
+
+test("CardPool separates inbox & tutor from main pool, parses card types, and allows 0.1-0.5 typeBoost", async () => {
+    const inboxContent = [
+        "- [[Topic]] 父块综述 <!-- cw:src=日记/2026_12_07.md#L9;cool=2026-12-08;key=d1 -->",
+        "  - 子问题 #ct/correction #card",
+        "    - 答案细节",
+        "  - 子挖空 ==closure== ==scope==",
+        "- [ ] [[Topic]] 追问模型边界 #ct/tutor <!-- cw:reason=高风险 -->",
+    ].join("\n");
+    const regularContent = [
+        "- 父纲 #ct/term",
+        "  - 正文术语 ==alpha==",
+    ].join("\n");
+    const caches = {
+        "Card Inbox/2026-12-08.md": {
+            listItems: [
+                { parent: -1, position: { start: { line: 0 }, end: { line: 0 } } },
+                { parent: 0, position: { start: { line: 1 }, end: { line: 1 } } },
+                { parent: 1, position: { start: { line: 2 }, end: { line: 2 } } },
+                { parent: 0, position: { start: { line: 3 }, end: { line: 3 } } },
+                { parent: -1, position: { start: { line: 4 }, end: { line: 4 } } },
+            ],
+            links: [{ link: "Topic", position: { start: { line: 0 } } }],
+        },
+        "Knowledge/t.md": {
+            listItems: [
+                { parent: -1, position: { start: { line: 0 }, end: { line: 0 } } },
+                { parent: 0, position: { start: { line: 1 }, end: { line: 1 } } },
+            ],
+        },
+    };
+    const plugin = createVaultHarness({
+        "Card Inbox/2026-12-08.md": { content: inboxContent },
+        "Card Inbox/_dismissed.md": { content: "- 2026-12-07 `x` ==should be ignored==" },
+        "Knowledge/t.md": { content: regularContent },
+    }, caches);
+    plugin.settings.inboxFolder = "Card Inbox";
+    plugin.settings.excludeFolders = "Card Inbox";
+    plugin.settings.cardTypes = "术语：#ct/term\n纠错：#ct/correction";
+    plugin.settings.typeBoost = { "术语": 0.5, "纠错": 1.8 };
+
+    const poolService = new CardPool(plugin);
+    const pool = await poolService.walk();
+    assert.equal(allCards(pool).length, 1);
+    assert.equal(pool.cloze[0].type, "术语");
+    assert.equal(pool.inbox.length, 1);
+    assert.equal(pool.inbox[0].cardCount, 2);
+    assert.equal(pool.inbox[0].blankCount, 2);
+    assert.equal(pool.inbox[0].hasLink, true);
+    assert.equal(pool.inbox[0].type, "纠错");
+    assert.equal(pool.tutor.length, 1);
+
+    const weigh = poolService.drawWeigher(null);
+    const wTerm = weigh({ ...pool.cloze[0], at: Date.now() });
+    assert.ok(Math.abs(wTerm - 0.5) < 0.01, `expected ~0.5, got ${wTerm}`);
 });

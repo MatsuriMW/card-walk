@@ -1,0 +1,150 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULTS } from "../src/constants.js";
+import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "../src/inbox.js";
+
+function makePlugin(fileContents = {}, opts = {}) {
+    const files = new Map();
+    const makeFile = (p, content) => {
+        const name = p.split("/").pop();
+        return {
+            file: { path: p, basename: name.replace(/\.md$/, ""), stat: { ctime: Date.UTC(2026, 11, 7) } },
+            content,
+        };
+    };
+    for (const [p, c] of Object.entries(fileContents)) files.set(p, makeFile(p, c));
+
+    const folders = new Set(["Card Inbox", "日记"]);
+    const throwOnWrite = new Set(opts.throwOnWrite || []);
+
+    return {
+        settings: { ...DEFAULTS, inboxFolder: "Card Inbox", ...opts.settings },
+        poolService: { cache: { card: [], cloze: [] } },
+        tracker: { journalPath: () => opts.journalPath || "日记/2026_12_08.md" },
+        app: {
+            vault: {
+                getAbstractFileByPath: (p) => {
+                    if (files.has(p)) return files.get(p).file;
+                    if (folders.has(p)) return { path: p };
+                    return null;
+                },
+                createFolder: async (p) => { folders.add(p); },
+                create: async (p, content) => {
+                    const entry = makeFile(p, content);
+                    files.set(p, entry);
+                    return entry.file;
+                },
+                cachedRead: async (f) => files.get(f.path).content,
+                process: async (f, fn) => {
+                    if (throwOnWrite.has(f.path)) throw new Error("write failed");
+                    const entry = files.get(f.path);
+                    entry.content = fn(entry.content);
+                },
+            },
+        },
+        _files: files,
+    };
+}
+
+test("promoteDraft aborts without creating missing journal, handles dedup, anchor, write-target-first, and undo", async () => {
+    const draftLine = "- [[Redis]] 为什么用 ==HSETNX== #ct/correction <!-- cw:src=日记/2026_12_07.md#L10;key=abc -->";
+    const p1 = makePlugin({ "Card Inbox/2026-12-08.md": draftLine + "\n" });
+    const draftFile1 = p1._files.get("Card Inbox/2026-12-08.md").file;
+    const draft1 = { file: draftFile1, line: 0, end: 0, text: draftLine, meta: { key: "abc" } };
+
+    const missing = await promoteDraft(p1, draft1);
+    assert.deepEqual(missing, { ok: false, reason: "noTarget", targetPath: "日记/2026_12_08.md" });
+    assert.equal(p1._files.has("日记/2026_12_08.md"), false);
+
+    const p2 = makePlugin({
+        "Card Inbox/2026-12-08.md": draftLine + "\n\n- another",
+        "日记/2026_12_08.md": "# 今日\n\n## DONE\n- old",
+    }, { settings: { inboxInsertBefore: "^##\\s+DONE" } });
+    const draftFile2 = p2._files.get("Card Inbox/2026-12-08.md").file;
+    const draft2 = { file: draftFile2, line: 0, end: 0, text: draftLine, meta: { key: "abc" } };
+
+    const res = await promoteDraft(p2, draft2);
+    assert.equal(res.ok, true);
+    assert.equal(p2.poolService.cache, null);
+    assert.equal(p2._files.get("日记/2026_12_08.md").content, "# 今日\n\n- [[Redis]] 为什么用 ==HSETNX== #ct/correction\n\n## DONE\n- old");
+    assert.equal(p2._files.get("Card Inbox/2026-12-08.md").content, "- another");
+
+    assert.equal(await res.undo(), true);
+    assert.equal(p2._files.get("Card Inbox/2026-12-08.md").content, draftLine + "\n\n- another");
+    assert.equal(p2._files.get("日记/2026_12_08.md").content, "# 今日\n\n## DONE\n- old");
+
+    // Duplicate guard
+    const dupRes = await promoteDraft(
+        makePlugin({
+            "Card Inbox/2026-12-08.md": draftLine,
+            "日记/2026_12_08.md": "- [[Redis]] 为什么用 ==HSETNX== #ct/correction\n",
+        }),
+        { file: draftFile2, line: 0, end: 0, text: draftLine },
+    );
+    assert.equal(dupRes.reason, "dupTarget");
+
+    // Write target throws -> source untouched
+    const pFail = makePlugin(
+        { "Card Inbox/2026-12-08.md": draftLine, "日记/2026_12_08.md": "ok" },
+        { throwOnWrite: ["日记/2026_12_08.md"] },
+    );
+    await assert.rejects(() => promoteDraft(pFail, {
+        file: pFail._files.get("Card Inbox/2026-12-08.md").file, line: 0, end: 0, text: draftLine,
+    }), /write failed/);
+    assert.equal(pFail._files.get("Card Inbox/2026-12-08.md").content, draftLine);
+});
+
+test("dismissDraft, dismissMany, and undo handle _dismissed.md with private frontmatter", async () => {
+    const d1 = "- [[TopicA]] 测试 ==one== <!-- cw:key=k1 -->";
+    const d2 = "- 测试 ==two== <!-- cw:key=k2 -->";
+    const plugin = makePlugin({ "Card Inbox/2026-11-20.md": `${d1}\n\n${d2}` });
+    const file = plugin._files.get("Card Inbox/2026-11-20.md").file;
+
+    const r1 = await dismissDraft(plugin, { file, line: 0, end: 0, text: d1, meta: { key: "k1" } }, "2026-12-08");
+    assert.equal(r1.ok, true);
+    assert.equal(plugin._files.get("Card Inbox/2026-11-20.md").content, d2);
+    assert.equal(plugin._files.get("Card Inbox/_dismissed.md").content, "---\nprivate: true\n---\n\n- 2026-12-08 `k1` [[TopicA]]\n");
+
+    assert.equal(await r1.undo(), true);
+    assert.equal(plugin._files.get("Card Inbox/2026-11-20.md").content, `${d1}\n\n${d2}`);
+
+    const batch = await dismissMany(plugin, [
+        { file, line: 0, end: 0, text: d1, meta: { key: "k1" } },
+        { file, line: 2, end: 2, text: d2, meta: { key: "k2" } },
+    ], "2026-12-08");
+    assert.equal(batch.count, 2);
+    assert.equal(plugin._files.get("Card Inbox/2026-11-20.md").content, "");
+});
+
+test("deferDraft, moveDraftToTutor, keepPlainDraft, and toggleTutorDone", async () => {
+    const line = "- [[HTTP]] 测试 ==idempotent== 概念 #ct/term <!-- cw:src=a.md#L2;cool=2026-12-08;key=h1 -->";
+    const plugin = makePlugin({ "Card Inbox/2026-12-08.md": line });
+    const file = plugin._files.get("Card Inbox/2026-12-08.md").file;
+
+    const def = await deferDraft(plugin, { file, line: 0, end: 0, text: line, meta: { cool: "2026-12-08" } }, "2026-12-08");
+    assert.deepEqual(def, { ok: true, cool: "2026-12-09" });
+    const deferredLine = plugin._files.get("Card Inbox/2026-12-08.md").content;
+    assert.match(deferredLine, /cool=2026-12-09/);
+
+    const plainRes = await keepPlainDraft(plugin, { file, line: 0, end: 0, text: deferredLine, cards: [{ kind: "cloze" }] });
+    assert.equal(plainRes.ok, true);
+    assert.equal(plugin._files.get("Card Inbox/2026-12-08.md").content, "- [[HTTP]] 测试 idempotent 概念");
+    await plainRes.undo();
+
+    const multi = "- [[HTTP]] 综述 <!-- cw:key=m1 -->\n  - Q1 #ct/contrast #card\n    - ==A1==\n  - Q2 #card/reverse\n    - A2";
+    const pm = makePlugin({ "Card Inbox/2026-12-08.md": multi });
+    const mr = await keepPlainDraft(pm, { file: pm._files.get("Card Inbox/2026-12-08.md").file, line: 0, end: 4, text: multi });
+    assert.equal(mr.ok, true);
+    assert.equal(pm._files.get("Card Inbox/2026-12-08.md").content, "- [[HTTP]] 综述\n  - Q1\n    - A1\n  - Q2\n    - A2");
+
+    const tutorRes = await moveDraftToTutor(plugin, { file, line: 0, end: 0, text: deferredLine, meta: { src: "a.md#L2", cool: "2026-12-09", key: "h1" } });
+    assert.equal(tutorRes.ok, true);
+    assert.equal(plugin._files.get("Card Inbox/2026-12-08.md").content, "");
+    const tContent = plugin._files.get("Card Inbox/Tutor Queue.md").content;
+    assert.match(tContent, /^- \[ \] HTTP 测试 idempotent 概念 #ct\/tutor <!-- cw:src=a\.md#L2;cool=2026-12-09;key=h1 -->\n$/);
+
+    const tLine = tContent.trimEnd();
+    const doneRes = await toggleTutorDone(plugin, { file: plugin._files.get("Card Inbox/Tutor Queue.md").file, line: 0, text: tLine });
+    assert.equal(doneRes.ok, true);
+    assert.match(plugin._files.get("Card Inbox/Tutor Queue.md").content, /^- \[x\] /);
+});

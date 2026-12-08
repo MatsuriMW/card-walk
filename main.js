@@ -33,7 +33,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var obsidian = __toESM(require("obsidian"), 1);
-var import_obsidian9 = require("obsidian");
+var import_obsidian11 = require("obsidian");
 
 // src/constants.js
 var VIEW = "card-walk";
@@ -56,6 +56,9 @@ var PHONE_ACTIVE_MS = 3 * 60 * 1e3;
 var ONLINE_MS = 150 * 1e3;
 var POOL_TTL_MS = 10 * 60 * 1e3;
 var DUE_TTL_MS = 2 * 60 * 1e3;
+var PACING_TTL_MS = 10 * 60 * 1e3;
+var INBOX_STALE_DAYS = 14;
+var INBOX_BADGE_CAP = 10;
 var REVIEW_DAYS_TTL_MS = 5 * 60 * 1e3;
 var SESSION_IDLE_MS = 3 * 60 * 1e3;
 var SESSION_MERGE_MS = 10 * 60 * 1e3;
@@ -98,7 +101,13 @@ var DEFAULTS = {
   fxVolume: 55,
   autoOpen: false,
   relayUrl: "",
-  relayToken: ""
+  relayToken: "",
+  cardTypes: "",
+  typeBoost: {},
+  inboxFolder: "",
+  inboxPromoteTarget: "",
+  inboxInsertBefore: "",
+  leechThreshold: 4
 };
 
 // src/i18n.js
@@ -135,6 +144,8 @@ var STR = {
     dueN: " · 今天到期 {n}",
     tabMain: "知识",
     tabLang: "语言",
+    tabInbox: "待审",
+    tabTutor: "Tutor",
     all: "全部",
     other: "其他",
     r7: "7 天",
@@ -145,13 +156,51 @@ var STR = {
     emptyRange: "最近 {n} 天没有新增的卡片或挖空",
     emptyLang: "没有语言类的卡片或挖空",
     emptySubj: "「{s}」下没有卡片或挖空",
+    emptyType: "这个卡型下没有卡片或挖空",
     kCard: "🃏 卡片",
     kCloze: "✂️ 挖空",
     again: " · 🔁 再想一次",
     reveal: "👁 揭开",
     uncardCard: "不再作为卡片（去掉 #card）",
     uncardCloze: "不再作为卡片（去掉挖空）",
+    uncardShort: "不再制卡",
     openSrc: "打开原文",
+    leechMsg: "已忘 {n} 次",
+    copyTutor: "复制给 Tutor",
+    suspendOne: "先暂停",
+    suspendedOne: "已暂停这张卡 ",
+    tutorCopied: "已复制给 socratic-tutor",
+    tutorCopyFail: "复制失败：{e}",
+    tutorManual: "手动触发复核",
+    tutorLabel: "Tutor 追问",
+    tutorPrompt: "请用 socratic-tutor 模式对我做 2～3 轮针对性追问，不要直接讲解或剧透挖空答案：\n- 主题/卡型：{typeOrTutor}\n- 路径：{contextOrSrc}\n- 内容：\n{text}\n- 触发：{reason}\n先让我用自己的话解释机制或边界；只在暴露答错或卡壳断点时给 1 张改写草稿或建议删卡。",
+    pacingHint: "近 14 天新增 {c} 张，按当前日目标 {g} 张预计很快排满",
+    inboxEmpty: "候诊室是空的",
+    draftStats: "含 {c} 张卡 · {b} 个空",
+    noLinkTag: "无双链关联",
+    promote: "收进",
+    dismiss: "放过",
+    toTutor: "转 Tutor",
+    defer1d: "延后 1 天",
+    keepPlain: "保留纯文字",
+    promotedTo: "已收进「{p}」 ",
+    noTarget: "找不到目标笔记「{p}」（未自动新建）",
+    dupTarget: "目标笔记「{p}」里已有相同内容",
+    dismissedMsg: "已放过这条草稿 ",
+    dismissedManyMsg: "已放过 {n} 条过期草稿 ",
+    movedTutorMsg: "已移到 Tutor 队列 ",
+    keptPlainMsg: "已保留纯文字 ",
+    deferredTo: "已延后到 {d}",
+    coolingH: "冷静中 ({n})",
+    coolUntil: "冷静至 {d}",
+    staleH: "放凉了 ({n})",
+    dismissAllStale: "全部放过",
+    srcCopied: "已复制会话出处：{s}",
+    srcMissing: "找不到出处笔记：{s}",
+    srcFallback: "没找到原文块号，已打开笔记",
+    tutorEmpty: "Tutor 队列是空的",
+    tutorDone: "完成",
+    tutorDoneMsg: "已标记完成 ",
     notInAnki: "没同步到 Anki",
     noAnkiCard: "Anki 里没这张卡",
     ankiDown: "Anki 没开 ",
@@ -300,7 +349,20 @@ var STR = {
     sAnimD: "在作答按钮那儿炸一小簇：答对往上散，答错往下落",
     sVol: "音量",
     sVolD: "0 = 静音",
-    sTry: "试听"
+    sTry: "试听",
+    sCog: "认知增量（Cognitive Delta）",
+    sCardTypes: "卡片类型",
+    sCardTypesD: "一行一类：「显示名：#ct/标签」。卡片本身或上层母块带该标签时归这一类",
+    sTypeBoost: "按卡型调权重",
+    sTypeBoostD: "这类卡被抽到的权重乘几（最低 0.1，1 = 不偏向）",
+    sInbox: "候诊室文件夹",
+    sInboxD: "放每日草稿的目录（留空 = 关闭「待审」和「Tutor」标签页）",
+    sPromoteTarget: "「收进」目标笔记",
+    sPromoteTargetD: "留空 = 今天业务日日记（按日界）",
+    sInsertBefore: "插入到目标行之前（正则）",
+    sInsertBeforeD: "在目标笔记里匹配第一行并插在它前面；留空 = 追加到末尾",
+    sLeech: "水蛭卡提醒阈值（遗忘次数）",
+    sLeechD: "卡片遗忘次数达到这个数时提示复制给 Socratic Tutor；0 = 关闭"
   },
   en: {
     viewTitle: "Card Walk",
@@ -334,6 +396,8 @@ var STR = {
     dueN: " · {n} due today",
     tabMain: "Knowledge",
     tabLang: "Language",
+    tabInbox: "Inbox",
+    tabTutor: "Tutor",
     all: "All",
     other: "Other",
     r7: "7 days",
@@ -344,13 +408,51 @@ var STR = {
     emptyRange: "No cards or clozes added in the last {n} days",
     emptyLang: "No language cards or clozes",
     emptySubj: "No cards or clozes in “{s}”",
+    emptyType: "No cards or clozes for this card type",
     kCard: "🃏 Card",
     kCloze: "✂️ Cloze",
     again: " · 🔁 One more time",
     reveal: "👁 Reveal",
     uncardCard: "Stop using as a card (remove #card)",
     uncardCloze: "Stop using as a card (remove cloze marks)",
+    uncardShort: "Drop card",
     openSrc: "Open source note",
+    leechMsg: "{n} lapses",
+    copyTutor: "Copy for Tutor",
+    suspendOne: "Suspend card",
+    suspendedOne: "Suspended this card ",
+    tutorCopied: "Copied for socratic-tutor",
+    tutorCopyFail: "Copy failed: {e}",
+    tutorManual: "Manual review check",
+    tutorLabel: "Tutor check",
+    tutorPrompt: "Run a targeted 2-3 turn socratic-tutor check below. Do NOT lecture or reveal cloze answers upfront:\n- Topic/Type: {typeOrTutor}\n- Context: {contextOrSrc}\n- Content:\n{text}\n- Trigger: {reason}\nAsk me to explain the mechanism or boundary first. Only on a real gap, propose 1 sharper rewrite draft or suggest dropping the card.",
+    pacingHint: "{c} notes added in 14d; at {g}/day your queue will fill soon",
+    inboxEmpty: "Inbox is empty",
+    draftStats: "{c} cards · {b} clozes",
+    noLinkTag: "Unlinked",
+    promote: "Promote",
+    dismiss: "Dismiss",
+    toTutor: "To Tutor",
+    defer1d: "Defer 1d",
+    keepPlain: "Keep plain text",
+    promotedTo: "Promoted to “{p}” ",
+    noTarget: "Target note “{p}” not found (not created)",
+    dupTarget: "Target note “{p}” already has this block",
+    dismissedMsg: "Dismissed draft ",
+    dismissedManyMsg: "Dismissed {n} stale drafts ",
+    movedTutorMsg: "Moved to Tutor queue ",
+    keptPlainMsg: "Kept plain text ",
+    deferredTo: "Deferred until {d}",
+    coolingH: "Cooling ({n})",
+    coolUntil: "Until {d}",
+    staleH: "Stale ({n})",
+    dismissAllStale: "Dismiss all",
+    srcCopied: "Copied session source: {s}",
+    srcMissing: "Source note not found: {s}",
+    srcFallback: "Block ID not found; opened note",
+    tutorEmpty: "Tutor queue is empty",
+    tutorDone: "Done",
+    tutorDoneMsg: "Marked done ",
     notInAnki: "Not in Anki yet",
     noAnkiCard: "Not found in Anki",
     ankiDown: "Anki is not running ",
@@ -499,7 +601,20 @@ var STR = {
     sAnimD: "A small burst at the answer button: up for right, down for wrong",
     sVol: "Volume",
     sVolD: "0 = mute",
-    sTry: "Preview"
+    sTry: "Preview",
+    sCog: "Cognitive Delta",
+    sCardTypes: "Card types",
+    sCardTypesD: "One per line: “Name: #ct/tag”. Matches on the card line or its parent chain.",
+    sTypeBoost: "Weight by card type",
+    sTypeBoostD: "Multiplier for each card type (min 0.1, 1 = neutral)",
+    sInbox: "Inbox folder",
+    sInboxD: "Folder for daily card drafts (leave empty to hide Inbox & Tutor tabs)",
+    sPromoteTarget: "Promote target note",
+    sPromoteTargetD: "Leave empty for today's business-day journal",
+    sInsertBefore: "Insert before matching line (regex)",
+    sInsertBeforeD: "Insert before the first line matching this regex; leave empty to append",
+    sLeech: "Leech threshold (lapses)",
+    sLeechD: "Prompt Socratic Tutor help once Anki lapses reach this number; 0 = off"
   }
 };
 var getLang = () => "en";
@@ -523,6 +638,164 @@ function ago(ts) {
 // src/anki.js
 var import_obsidian = require("obsidian");
 
+// src/card-meta.js
+var CT_TAG_STRIP_RE = /[ \t]*#ct\/[a-z0-9-]+(?![\w-])/gi;
+var CW_COMMENT_STRIP_RE = /[ \t]*<!--\s*cw:[\s\S]*?-->/gi;
+var CW_ALLOWED_KEYS = /* @__PURE__ */ new Set(["src", "cool", "seen", "reason", "key"]);
+var CT_TAG_FIND_RE = /(?:^|[\s(（「"'\x5b])(#ct\/[a-z0-9-]+)(?![\w-])/gi;
+var CW_COMMENT_FIND_RE = /<!--\s*cw:([\s\S]*?)-->/g;
+var FENCE_RE = /^\s*(`{3,}|~{3,})/;
+function splitFenceSegments(text) {
+  const lines = String(text ?? "").split("\n");
+  const segs = [];
+  let buf = [], inFence = false, fenceChar = "", fenceLen = 0;
+  const flush = (fenced) => {
+    if (buf.length) {
+      segs.push({ fenced, lines: buf });
+      buf = [];
+    }
+  };
+  for (const line of lines) {
+    const m = line.match(FENCE_RE);
+    if (!inFence && m) {
+      flush(false);
+      inFence = true;
+      fenceChar = m[1][0];
+      fenceLen = m[1].length;
+      buf.push(line);
+    } else if (inFence && m && m[1][0] === fenceChar && m[1].length >= fenceLen && /^\s*$/.test(line.slice(m[0].length))) {
+      buf.push(line);
+      flush(true);
+      inFence = false;
+    } else {
+      buf.push(line);
+    }
+  }
+  flush(inFence);
+  return segs;
+}
+function mapNonFenced(text, fn) {
+  return splitFenceSegments(text).map((seg) => seg.fenced ? seg.lines.join("\n") : fn(seg.lines.join("\n"))).join("\n");
+}
+function parseCardTypes(raw) {
+  const out = [];
+  for (const row of String(raw || "").split(/\r?\n/)) {
+    const line = row.trim();
+    if (!line) continue;
+    const m = line.match(/^([^:：]+)[:：]\s*(.+)$/);
+    if (!m) continue;
+    const name = m[1].trim();
+    let tag = m[2].trim().toLowerCase();
+    if (tag.startsWith("ct/")) tag = "#" + tag;
+    if (!name || !/^#ct\/[a-z0-9-]+$/.test(tag)) continue;
+    out.push({ name, tag });
+  }
+  return out;
+}
+function detectCardType(lines, chainLines, rules) {
+  if (!rules?.length || !chainLines?.length) return null;
+  for (const idx of chainLines) {
+    const text = lines[idx];
+    if (!text) continue;
+    const tags = /* @__PURE__ */ new Set();
+    for (const m of text.matchAll(CT_TAG_FIND_RE)) tags.add(m[1].toLowerCase());
+    if (!tags.size) continue;
+    const hit = rules.find((r) => tags.has(r.tag));
+    if (hit) return hit;
+  }
+  return null;
+}
+function parseCwMeta(text) {
+  const meta = {};
+  const nonFenced = splitFenceSegments(text).filter((s) => !s.fenced).map((s) => s.lines.join("\n")).join("\n");
+  for (const m of nonFenced.matchAll(CW_COMMENT_FIND_RE)) {
+    for (const part of m[1].split(";")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const k = part.slice(0, eq).trim();
+      if (!CW_ALLOWED_KEYS.has(k) || k in meta) continue;
+      meta[k] = part.slice(eq + 1).trim().replace(/%3B/gi, ";");
+    }
+  }
+  return meta;
+}
+var tidyStrippedLines = (s) => s.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
+function stripCwMeta(text) {
+  return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, "")));
+}
+function stripCtTags(text) {
+  return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, "")));
+}
+function stripCognitiveMarks(text) {
+  return stripCtTags(stripCwMeta(text));
+}
+var isTutorQueueLine = (line) => /^\s*-\s+\[\s\]\s+.*(?:^|\s)#ct\/tutor(?![\w-])/i.test(String(line || ""));
+function parseSrcRef(src) {
+  const s = String(src || "").trim();
+  if (!s) return null;
+  if (/^(agy|claude|codex|cursor|gemini):([^#]+)(?:#(.+))?$/i.test(s)) {
+    return { kind: "session", raw: s };
+  }
+  const blockMatch = s.match(/^(.+?)#\^([\w-]+)$/);
+  if (blockMatch) {
+    return { kind: "vault", path: blockMatch[1].trim(), blockId: blockMatch[2], line: null, raw: s };
+  }
+  const lineMatch = s.match(/^(.+?)#L(\d+)$/i);
+  if (lineMatch) {
+    return { kind: "vault", path: lineMatch[1].trim(), blockId: null, line: Math.max(0, Number(lineMatch[2]) - 1), raw: s };
+  }
+  return { kind: "vault", path: s, blockId: null, line: null, raw: s };
+}
+function parseIsoUtc(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return NaN;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(ms);
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return NaN;
+  return ms;
+}
+function shiftIsoDay(iso, deltaDays) {
+  const ms = parseIsoUtc(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms + Number(deltaDays || 0) * 864e5);
+  return [
+    String(d.getUTCFullYear()).padStart(4, "0"),
+    String(d.getUTCMonth() + 1).padStart(2, "0"),
+    String(d.getUTCDate()).padStart(2, "0")
+  ].join("-");
+}
+function diffIsoDays(fromIso, toIso) {
+  const a = parseIsoUtc(fromIso), b = parseIsoUtc(toIso);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function setCwCool(line, nextIso) {
+  const s = String(line || "");
+  if (/<!--\s*cw:[\s\S]*?-->/.test(s)) {
+    return s.replace(/<!--\s*cw:([\s\S]*?)-->/, (_, body) => {
+      const parts = body.split(";").map((x) => x.trim()).filter(Boolean);
+      const idx = parts.findIndex((x) => x.slice(0, x.indexOf("=")).trim() === "cool");
+      if (idx >= 0) parts[idx] = `cool=${nextIso}`;
+      else parts.push(`cool=${nextIso}`);
+      return `<!-- cw:${parts.join(";")} -->`;
+    });
+  }
+  const idMatch = s.match(/(\s+\^[\w-]+\s*)$/);
+  if (idMatch) {
+    return s.slice(0, idMatch.index) + ` <!-- cw:cool=${nextIso} -->` + idMatch[1];
+  }
+  return s.replace(/[ \t]+$/, "") + ` <!-- cw:cool=${nextIso} -->`;
+}
+function formatTutorPrompt(template, { typeOrTutor, contextOrSrc, text, reason }) {
+  const map = {
+    typeOrTutor: String(typeOrTutor || "").trim() || "-",
+    contextOrSrc: String(contextOrSrc || "").trim() || "-",
+    text: String(text || "").trim() || "-",
+    reason: String(reason || "").trim() || "-"
+  };
+  return String(template || "").replace(/\{(typeOrTutor|contextOrSrc|text|reason)\}/g, (_, k) => map[k]);
+}
+
 // src/card-text.js
 var BLOCK_ID_LINE_RE = /^\s*\^[\w-]+\s*$/;
 var BLOCK_ID_END_RE = /(?:^|\s+)\^[\w-]+\s*$/;
@@ -538,9 +811,9 @@ var SELF_MARK = "";
 var isBlockIdLine = (l) => BLOCK_ID_LINE_RE.test(l);
 var stripBlockId = (l) => String(l).replace(BLOCK_ID_END_RE, "");
 var extractBlockId = (l) => String(l).match(BLOCK_ID_CAPTURE_RE)?.[1] || null;
-var cardText = (s) => String(s).replace(CARD_TAG_STRIP_RE, "");
+var cardText = (s) => stripCognitiveMarks(String(s).replace(CARD_TAG_STRIP_RE, ""));
 function plain(s) {
-  return String(s).replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "").replace(/\s\^[\w-]+\s*$/gm, "").replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/==|\*\*|__/g, "").replace(/\s+/g, " ").trim();
+  return stripCognitiveMarks(s).replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "").replace(/\s\^[\w-]+\s*$/gm, "").replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/==|\*\*|__/g, "").replace(/\s+/g, " ").trim();
 }
 function clozeMask(text, target) {
   let auto = 0;
@@ -602,10 +875,10 @@ function stripCardMarks(text, kind) {
     const k = L.findIndex((l) => CARD_TAG_FULL_RE.test(l));
     if (k < 0) return null;
     L[k] = L[k].replace(CARD_TAG_STRIP_RE, "");
-    return unCloze(L.join("\n"));
+    return stripCognitiveMarks(unCloze(L.join("\n")));
   }
   const out = unCloze(text);
-  return out === text ? null : out;
+  return out === text ? null : stripCognitiveMarks(out);
 }
 
 // src/utils.js
@@ -668,6 +941,8 @@ var AnkiClient = class {
     this.dueCache = null;
     this.reviewDaysCache = null;
     this.reviewDaysLoading = false;
+    this.pacingCache = null;
+    this.pacingLoading = false;
     this.syncTimer = null;
   }
   invalidateDue() {
@@ -850,6 +1125,64 @@ var AnkiClient = class {
       return false;
     } finally {
       this.reviewDaysLoading = false;
+    }
+  }
+  async suspendNote(nid) {
+    const ids = await this.anki("findCards", { query: `nid:${nid}` });
+    if (!ids?.length) return { suspendedIds: [], undo: async () => true };
+    const info = await this.anki("cardsInfo", { cards: ids });
+    const activeIds = (info || []).filter((x) => x.queue !== -1).map((x) => x.cardId);
+    if (activeIds.length) {
+      await this.anki("suspend", { cards: activeIds });
+      this.invalidateDue();
+    }
+    return {
+      suspendedIds: activeIds,
+      undo: async () => {
+        if (activeIds.length) {
+          await this.anki("unsuspend", { cards: activeIds });
+          this.invalidateDue();
+        }
+        return true;
+      }
+    };
+  }
+  async suspendCard(cardId) {
+    await this.anki("suspend", { cards: [cardId] });
+    this.invalidateDue();
+    return {
+      undo: async () => {
+        await this.anki("unsuspend", { cards: [cardId] });
+        this.invalidateDue();
+        return true;
+      }
+    };
+  }
+  async recentAddedCount(vaultNids) {
+    if (this.plugin.mobile) return null;
+    const c = this.pacingCache;
+    if (c && Date.now() - c.at < PACING_TTL_MS) return c.count;
+    if (this.pacingLoading) return c?.count ?? null;
+    this.pacingLoading = true;
+    try {
+      const ids = await this.anki("findCards", { query: "added:14" });
+      if (!ids?.length) {
+        this.pacingCache = { at: Date.now(), count: 0 };
+        return 0;
+      }
+      const info = await this.anki("cardsInfo", { cards: ids });
+      const nids = /* @__PURE__ */ new Set();
+      for (const card of info || []) {
+        const nid = Number(card.note);
+        if (nid && (!vaultNids || vaultNids.has(nid))) nids.add(nid);
+      }
+      this.pacingCache = { at: Date.now(), count: nids.size };
+      return nids.size;
+    } catch {
+      this.pacingCache = { at: Date.now() - (PACING_TTL_MS - 60 * 1e3), count: null };
+      return null;
+    } finally {
+      this.pacingLoading = false;
     }
   }
 };
@@ -1047,8 +1380,11 @@ var CardPool = class {
     if (this.cache && Date.now() - this.cache.at < POOL_TTL_MS) return this.cache;
     const p = this.plugin, mc = p.app.metadataCache;
     const ex = this.excludeList(), priv = this.privateRe();
+    const inboxDir = trimSlashes(p.settings.inboxFolder || "");
+    const isInbox = (fp) => !!inboxDir && (fp === inboxDir || fp.startsWith(inboxDir + "/"));
     const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
-    const pool = { card: [], cloze: [], at: Date.now() };
+    const typeRules = parseCardTypes(p.settings.cardTypes);
+    const pool = { card: [], cloze: [], inbox: [], tutor: [], at: Date.now() };
     let langRe = null;
     try {
       langRe = String(p.settings.langPattern).trim() ? new RegExp(p.settings.langPattern) : null;
@@ -1060,13 +1396,18 @@ var CardPool = class {
     const knowledge = split(p.settings.knowledgeFolders).map(withTrailingSlash);
     let n = 0;
     for (const f of p.app.vault.getMarkdownFiles()) {
-      if (isEx(f.path)) continue;
+      const inInbox = isInbox(f.path);
+      if (!inInbox && isEx(f.path)) continue;
+      if (inInbox && f.basename.startsWith("_")) continue;
       if (++n % 50 === 0) await sleep(0);
       const c = mc.getFileCache(f) || {};
       const items = c.listItems || [];
       const L = (await p.app.vault.cachedRead(f)).split("\n");
-      if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l))) continue;
+      if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l) || inInbox && isTutorQueueLine(l))) continue;
       const jd = this.journalDate(f), born = jd ? jd.valueOf() : f.stat.ctime;
+      const dIso = inInbox ? (0, import_obsidian2.moment)(f.basename, "YYYY-MM-DD", true) : null;
+      const draftDateIso = inInbox ? dIso.isValid() ? f.basename : (0, import_obsidian2.moment)(f.stat.ctime).format("YYYY-MM-DD") : "";
+      const draftAt = inInbox ? dIso.isValid() ? dIso.valueOf() : f.stat.ctime : born;
       const skip = /* @__PURE__ */ new Set();
       for (const sec of c.sections || []) {
         if (sec.type === "code" || sec.type === "yaml") {
@@ -1123,7 +1464,8 @@ var CardPool = class {
         line: k,
         text: stripBlockId(cardText(L[k] || "").replace(LIST_PREFIX_RE, "")).trim()
       })).filter((x) => x.text);
-      const seen = /* @__PURE__ */ new Set(), taken = [];
+      const seen = /* @__PURE__ */ new Set(), taken = [], inboxCards = [];
+      const targetBucket = (kind) => inInbox ? inboxCards : pool[kind];
       const add = (kind, k) => {
         const b = blockAt(k);
         if (seen.has(b.s) || taken.some((r) => b.s > r.s && b.s <= r.e)) return;
@@ -1131,8 +1473,9 @@ var CardPool = class {
         taken.push(b);
         const text = L.slice(b.s, b.e + 1).join("\n");
         if (plain(text).length < 6 || priv && priv.test(text)) return;
+        const ch = chain(b.s);
         const links = [...new Set(collectBlockLinks(b.s, b.e).map((x) => x.split("/").pop().toLowerCase()))];
-        pool[kind].push({
+        targetBucket(kind).push({
           kind,
           file: f,
           line: b.s,
@@ -1140,16 +1483,61 @@ var CardPool = class {
           text,
           lang: isLang(kind, b.s, b.e, text),
           ctx: ctxOf(b.s),
-          at: born,
-          links
+          at: inInbox ? draftAt : born,
+          links,
+          type: detectCardType(L, ch, typeRules)?.name || null
         });
       };
+      if (inInbox) {
+        L.forEach((line, k) => {
+          if (skip.has(k) || !isTutorQueueLine(line)) return;
+          pool.tutor.push({
+            file: f,
+            line: k,
+            text: line,
+            summary: plain(stripCognitiveMarks(line.replace(/^\s*-\s+\[\s\]\s+/, ""))),
+            meta: parseCwMeta(line),
+            at: draftAt
+          });
+        });
+      }
       L.forEach((line, k) => {
-        if (!skip.has(k) && CARD_TAG_DETECT_RE.test(line)) add("card", k);
+        if (!skip.has(k) && !(inInbox && isTutorQueueLine(line)) && CARD_TAG_DETECT_RE.test(line)) add("card", k);
       });
       L.forEach((line, k) => {
-        if (!skip.has(k) && CLOZE_DETECT_RE.test(line) && !CARD_TAG_DETECT_RE.test(line)) add("cloze", k);
+        if (!skip.has(k) && !(inInbox && isTutorQueueLine(line)) && CLOZE_DETECT_RE.test(line) && !CARD_TAG_DETECT_RE.test(line)) add("cloze", k);
       });
+      if (inInbox && inboxCards.length) {
+        const groups = /* @__PURE__ */ new Map();
+        for (const card of inboxCards) {
+          const root = chain(card.line).at(-1);
+          if (!groups.has(root)) groups.set(root, []);
+          groups.get(root).push(card);
+        }
+        for (const [rootLine, cards] of groups) {
+          const o = owner[rootLine];
+          const baseEnd = typeof o === "number" ? endOf.get(rootLine) : o ? o.e : rootLine;
+          const rootEnd = Math.max(baseEnd, ...cards.map((g) => g.end));
+          const rootText = L.slice(rootLine, rootEnd + 1).join("\n");
+          const blankCount = cards.reduce((sum, g) => sum + (g.kind === "cloze" ? extractClozeBlanks(g.text).length : 0), 0);
+          const hasLink = collectBlockLinks(rootLine, rootEnd).length > 0 || /\[\[[^\]]+\]\]/.test(stripCognitiveMarks(rootText));
+          const type = cards.find((g) => g.type)?.type || detectCardType(L, [rootLine], typeRules)?.name || null;
+          pool.inbox.push({
+            file: f,
+            line: rootLine,
+            end: rootEnd,
+            text: rootText,
+            meta: parseCwMeta(rootText),
+            cardCount: cards.length,
+            blankCount,
+            hasLink,
+            type,
+            cards,
+            at: draftAt,
+            dateIso: draftDateIso
+          });
+        }
+      }
     }
     this.cache = pool;
     return pool;
@@ -1159,7 +1547,7 @@ var CardPool = class {
     const p = this.plugin, s = p.settings;
     const recent = posNum(s.recentBoost), link = posNum(s.linkBoost), late = posNum(s.dueBoost), now = Date.now();
     const hot = new Set(split(s.boostLinks).map((x) => x.toLowerCase()));
-    return (it) => (1 + (recent - 1) * Math.pow(0.5, Math.max(0, now - it.at) / RECENT_HALF_LIFE_MS)) * (it.links?.some((x) => hot.has(x)) ? link : 1) * posNum(s.subjectBoost?.[p.subjects.of(it)]) * (late > 1 ? Math.pow(late, notes?.late.get(p.ankiClient.nidOf(it)) || 0) : 1);
+    return (it) => (1 + (recent - 1) * Math.pow(0.5, Math.max(0, now - it.at) / RECENT_HALF_LIFE_MS)) * (it.links?.some((x) => hot.has(x)) ? link : 1) * posNum(s.subjectBoost?.[p.subjects.of(it)]) * (it.type ? posNum(s.typeBoost?.[it.type], 0.1, 1) : 1) * (late > 1 ? Math.pow(late, notes?.late.get(p.ankiClient.nidOf(it)) || 0) : 1);
   }
   // 把一张卡变回普通文字：改之前核对原文没变；返回撤销回调交由视图展示通知
   async uncard(it) {
@@ -1178,10 +1566,25 @@ var CardPool = class {
     };
     if (!await swap(it.text, next)) return { ok: false, reason: "changed" };
     this.cache = null;
+    let ankiRes = null;
+    const canSuspend = !this.plugin.mobile && this.plugin.settings.ankiReview && typeof this.plugin.ankiClient?.suspendNote === "function";
+    const nid = canSuspend ? this.plugin.ankiClient.nidOf(it) : null;
+    if (nid) {
+      try {
+        ankiRes = await this.plugin.ankiClient.suspendNote(nid);
+      } catch {
+      }
+    }
     return {
       ok: true,
       undo: async () => {
         if (!await swap(next, it.text)) return false;
+        if (ankiRes?.undo) {
+          try {
+            await ankiRes.undo();
+          } catch {
+          }
+        }
         this.cache = null;
         return true;
       }
@@ -1275,15 +1678,24 @@ var ReviewTracker = class {
     }
   }
   // 日记路径和「今天」：装了螺旋日程（nautilus-spiral）就跟它一致（凌晨分界前算前一天），否则按核心「日记」插件的设置
-  journalPath(ts) {
-    const ns = this.plugin.app.plugins.plugins["nautilus-spiral"];
-    if (ns?.today && ns?.journalPath) {
-      const cut = ns.settings?.dayCutoff ?? 0, m = (0, import_obsidian3.moment)(ts);
+  businessMoment(ts = Date.now()) {
+    const ns = this.plugin.app.plugins?.plugins?.["nautilus-spiral"];
+    const m = (0, import_obsidian3.moment)(ts);
+    if (ns?.settings?.dayCutoff != null || ns?.today && ns?.journalPath) {
+      const cut = ns.settings?.dayCutoff ?? 0;
       if (m.hours() * 60 + m.minutes() < cut * 60) m.subtract(1, "day");
-      return ns.journalPath(m.startOf("day"));
     }
+    return m.startOf("day");
+  }
+  businessDay(ts = Date.now()) {
+    return this.businessMoment(ts).format("YYYY-MM-DD");
+  }
+  journalPath(ts) {
+    const ns = this.plugin.app.plugins?.plugins?.["nautilus-spiral"];
+    const m = this.businessMoment(ts);
+    if (ns?.today && ns?.journalPath) return ns.journalPath(m);
     const { folder, format } = this.plugin.poolService.dailyCfg();
-    return (folder ? folder + "/" : "") + (0, import_obsidian3.moment)(ts).format(format) + ".md";
+    return (folder ? folder + "/" : "") + m.format(format) + ".md";
   }
   async flush() {
     clearTimeout(this.reviewTimer);
@@ -2030,7 +2442,7 @@ var FX = {
 };
 
 // src/view.js
-var import_obsidian7 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 
 // src/focus.js
 var import_obsidian6 = require("obsidian");
@@ -2169,11 +2581,697 @@ var FocusController = class {
   }
 };
 
+// src/sync-panel.js
+var import_obsidian7 = require("obsidian");
+function renderSync(view) {
+  const el = view.syncEl;
+  if (!el?.isConnected) return;
+  const p = view.plugin, v = p.sync.statusView();
+  el.empty();
+  el.className = `cw-sync is-${v.level}`;
+  const line = el.createDiv({ cls: "cw-sync-line" });
+  line.createSpan({ cls: "cw-dot" });
+  line.createSpan({ cls: "cw-sync-text", text: v.text });
+  if (p.sync.relay.on) line.createSpan({ cls: "cw-sync-caret", text: view.syncOpen ? "▾" : "▸" });
+  if (v.sub) el.createDiv({ cls: "cw-sync-sub", text: v.sub });
+  if (v.hint) el.createDiv({ cls: "cw-sync-hint", text: v.hint });
+  line.onclick = () => {
+    if (!p.sync.relay.on) return;
+    view.syncOpen = !view.syncOpen;
+    if (view.syncOpen) p.sync.poll();
+    renderSync(view);
+  };
+  if (view.syncOpen && p.sync.relay.on) renderSyncDetail(view, el.createDiv({ cls: "cw-sync-detail" }));
+}
+function renderSyncDetail(view, box) {
+  const p = view.plugin, now = Date.now();
+  box.createDiv({ cls: "cw-sync-h", text: t("devices") });
+  for (const [id, d] of Object.entries(p.sync.devices || {}).sort((a, b) => b[1].at - a[1].at)) {
+    const row = box.createDiv({ cls: "cw-dev" + (now - d.at < (d.kind === "mobile" ? PHONE_ACTIVE_MS : ONLINE_MS) ? " is-on" : "") });
+    row.createSpan({ text: (d.kind === "mobile" ? "📱 " : "💻 ") + (d.name || id) + (id === p.local.dev ? t("thisDev") : "") });
+    row.createSpan({ cls: "cw-dev-at", text: ago(d.at) + (d.kind === "desktop" ? ` · ${d.anki ? t("ankiOn") : t("ankiOff")}` : "") });
+  }
+  box.createDiv({ cls: "cw-sync-h", text: t("recent") });
+  const list = p.sync.recentAnswers();
+  if (!list.length) {
+    box.createDiv({ cls: "cw-hint", text: t("none") });
+    return;
+  }
+  const step = (st, label, done, warn) => st.createSpan({ cls: "cw-stage" + (done ? " is-done" : "") + (warn ? " is-bad" : ""), text: label });
+  for (const x of list.slice(0, 30)) {
+    const row = box.createDiv({ cls: "cw-ans" }), stage = x.state;
+    row.createSpan({ cls: "cw-ans-at", text: (0, import_obsidian7.moment)(x.at).format("HH:mm") });
+    row.createSpan({ cls: `cw-ans-ease is-${x.ease}`, text: t("ease" + x.ease) });
+    row.createSpan({ cls: "cw-ans-dev", text: p.sync.devName(x.dev) });
+    const st = row.createSpan({ cls: "cw-stages" });
+    step(st, t("stSaved"), true);
+    st.createSpan({ cls: "cw-stage-sep", text: "→" });
+    step(st, t("stUp"), stage !== "local");
+    st.createSpan({ cls: "cw-stage-sep", text: "→" });
+    step(
+      st,
+      stage === "rejected" ? t("rejectedAs", { e: x.err || "" }) : stage === "applied" ? `${t("stAnki")} · ${x.ivl ? t("ivl", { n: x.ivl }) : t("ivl0")}` : t("stAnki"),
+      stage === "applied",
+      stage === "rejected"
+    );
+  }
+}
+
+// src/triage-view.js
+var import_obsidian8 = require("obsidian");
+
+// src/inbox.js
+function removeExactBlock(data, line, expectedText) {
+  const L = data.split("\n"), n = expectedText.split("\n").length;
+  if (L.slice(line, line + n).join("\n") !== expectedText) return null;
+  let delCount = n;
+  if (line + n < L.length && L[line + n].trim() === "") delCount++;
+  else if (line > 0 && L[line - 1].trim() === "" && line + n === L.length) {
+    L.splice(line - 1, n + 1);
+    return L.join("\n");
+  }
+  L.splice(line, delCount);
+  return L.join("\n");
+}
+async function ensureFolder(vault, folder) {
+  const clean = trimSlashes(folder);
+  if (!clean) return;
+  if (!vault.getAbstractFileByPath(clean)) {
+    try {
+      await vault.createFolder(clean);
+    } catch {
+    }
+  }
+}
+async function appendLine(vault, filePath, headerIfCreate, line) {
+  let f = vault.getAbstractFileByPath(filePath), created = false, before = "", after = "";
+  if (!f) {
+    const dir = filePath.split("/").slice(0, -1).join("/");
+    if (dir) await ensureFolder(vault, dir);
+    after = (headerIfCreate || "") + line + "\n";
+    f = await vault.create(filePath, after);
+    created = true;
+  } else {
+    await vault.process(f, (data) => {
+      before = data;
+      const trimmed = data.replace(/\n+$/, "");
+      after = (trimmed ? trimmed + "\n" : "") + line + "\n";
+      return after;
+    });
+  }
+  return { file: f, created, before, after };
+}
+function insertIntoTarget(data, cleaned, beforeRe) {
+  const L = data.split("\n");
+  if (beforeRe) {
+    const idx = L.findIndex((l) => beforeRe.test(l));
+    if (idx >= 0) {
+      const ins = cleaned.split("\n");
+      if (idx > 0 && L[idx - 1].trim() !== "") ins.unshift("");
+      ins.push("");
+      L.splice(idx, 0, ...ins);
+      return L.join("\n");
+    }
+  }
+  const trimmed = data.replace(/\n+$/, "");
+  if (!trimmed) return cleaned + "\n";
+  return trimmed + "\n\n" + cleaned + "\n";
+}
+function serializeCwMeta(meta) {
+  const entries = Object.entries(meta || {}).filter(([, v]) => String(v || "").trim());
+  if (!entries.length) return "";
+  return " <!-- cw:" + entries.map(([k, v]) => `${k}=${String(v).replace(/;/g, "%3B")}`).join(";") + " -->";
+}
+async function promoteDraft(plugin, draft) {
+  const vault = plugin.app.vault;
+  const targetPath = trimSlashes(plugin.settings.inboxPromoteTarget) || plugin.tracker.journalPath(Date.now());
+  const targetFile = vault.getAbstractFileByPath(targetPath);
+  if (!targetFile) return { ok: false, reason: "noTarget", targetPath };
+  const srcCur = await vault.cachedRead(draft.file);
+  if (removeExactBlock(srcCur, draft.line, draft.text) == null) return { ok: false, reason: "changed" };
+  const cleaned = stripCwMeta(draft.text).trimEnd();
+  const targetCur = await vault.cachedRead(targetFile);
+  if (targetCur.includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
+  let beforeRe = null;
+  const rawAnchor = String(plugin.settings.inboxInsertBefore || "").trim();
+  if (rawAnchor) {
+    try {
+      beforeRe = new RegExp(rawAnchor);
+    } catch {
+    }
+  }
+  let beforeTarget = "", afterTarget = "";
+  await vault.process(targetFile, (data) => {
+    beforeTarget = data;
+    afterTarget = insertIntoTarget(data, cleaned, beforeRe);
+    return afterTarget;
+  });
+  let beforeSource = "", afterSource = "", removed = false;
+  await vault.process(draft.file, (data) => {
+    beforeSource = data;
+    const next = removeExactBlock(data, draft.line, draft.text);
+    if (next == null) return data;
+    removed = true;
+    afterSource = next;
+    return next;
+  });
+  if (!removed) {
+    await vault.process(targetFile, (data) => data === afterTarget ? beforeTarget : data);
+    return { ok: false, reason: "changed" };
+  }
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    targetPath,
+    undo: async () => {
+      let srcOk = false, tgtOk = false;
+      await vault.process(draft.file, (data) => {
+        if (data !== afterSource) return data;
+        srcOk = true;
+        return beforeSource;
+      });
+      if (!srcOk) return false;
+      await vault.process(targetFile, (data) => {
+        if (data !== afterTarget) return data;
+        tgtOk = true;
+        return beforeTarget;
+      });
+      if (!tgtOk) {
+        await vault.process(draft.file, (data) => data === beforeSource ? afterSource : data);
+        return false;
+      }
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function dismissDraft(plugin, draft, todayIso) {
+  const vault = plugin.app.vault;
+  let beforeSource = "", afterSource = "", removed = false;
+  await vault.process(draft.file, (data) => {
+    beforeSource = data;
+    const next = removeExactBlock(data, draft.line, draft.text);
+    if (next == null) return data;
+    removed = true;
+    afterSource = next;
+    return next;
+  });
+  if (!removed) return { ok: false, reason: "changed" };
+  let logUndo = null;
+  const key = draft.meta?.key;
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (key && inboxDir) {
+    const linkM = stripCognitiveMarks(draft.text).match(/\[\[([^\]|#\n]+)/);
+    const entryLine = `- ${todayIso} \`${key}\`` + (linkM ? ` [[${linkM[1].trim()}]]` : "");
+    const logRes = await appendLine(vault, `${inboxDir}/_dismissed.md`, "---\nprivate: true\n---\n\n", entryLine);
+    logUndo = async () => {
+      if (logRes.created) {
+        await vault.process(logRes.file, () => "---\nprivate: true\n---\n\n");
+        return;
+      }
+      await vault.process(logRes.file, (data) => data === logRes.after ? logRes.before : data);
+    };
+  }
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      let srcOk = false;
+      await vault.process(draft.file, (data) => {
+        if (data !== afterSource) return data;
+        srcOk = true;
+        return beforeSource;
+      });
+      if (!srcOk) return false;
+      if (logUndo) await logUndo();
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function dismissMany(plugin, drafts, todayIso) {
+  const sorted = [...drafts].sort((a, b) => a.file.path.localeCompare(b.file.path) || b.line - a.line);
+  const undos = [];
+  for (const d of sorted) {
+    const res = await dismissDraft(plugin, d, todayIso);
+    if (res.ok && res.undo) undos.push(res.undo);
+  }
+  return {
+    ok: undos.length > 0,
+    count: undos.length,
+    undo: async () => {
+      let all = true;
+      for (const fn of [...undos].reverse()) if (!await fn()) all = false;
+      return all;
+    }
+  };
+}
+async function deferDraft(plugin, draft, todayIso) {
+  const base = draft.meta?.cool && draft.meta.cool > todayIso ? draft.meta.cool : todayIso;
+  const nextCool = shiftIsoDay(base, 1);
+  const lines = draft.text.split("\n");
+  const targetIdx = Math.max(0, lines.findIndex((l) => /<!--\s*cw:/.test(l)));
+  lines[targetIdx] = setCwCool(lines[targetIdx], nextCool);
+  const nextText = lines.join("\n");
+  let ok = false;
+  await plugin.app.vault.process(draft.file, (data) => {
+    const L = data.split("\n"), n = draft.text.split("\n").length;
+    if (L.slice(draft.line, draft.line + n).join("\n") !== draft.text) return data;
+    L.splice(draft.line, n, ...nextText.split("\n"));
+    ok = true;
+    return L.join("\n");
+  });
+  if (!ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return { ok: true, cool: nextCool };
+}
+async function moveDraftToTutor(plugin, draft) {
+  const vault = plugin.app.vault;
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir) return { ok: false, reason: "changed" };
+  const srcCur = await vault.cachedRead(draft.file);
+  if (removeExactBlock(srcCur, draft.line, draft.text) == null) return { ok: false, reason: "changed" };
+  const firstRaw = draft.text.split("\n")[0] || "";
+  let summary = plain(firstRaw.replace(/#(card|flashcard|reversed)(-reminder|-reverse|\/reverse)?(?![\w-])/gi, ""));
+  if (!summary) summary = plain(draft.text);
+  if (summary.length > 120) summary = summary.slice(0, 119) + "…";
+  const meta = Object.keys(draft.meta || {}).length ? draft.meta : parseCwMeta(draft.text);
+  const tutorLine = `- [ ] ${summary} #ct/tutor${serializeCwMeta(meta)}`;
+  const tgtRes = await appendLine(vault, `${inboxDir}/Tutor Queue.md`, "", tutorLine);
+  let beforeSource = "", afterSource = "", removed = false;
+  await vault.process(draft.file, (data) => {
+    beforeSource = data;
+    const next = removeExactBlock(data, draft.line, draft.text);
+    if (next == null) return data;
+    removed = true;
+    afterSource = next;
+    return next;
+  });
+  if (!removed) {
+    if (!tgtRes.created) await vault.process(tgtRes.file, (data) => data === tgtRes.after ? tgtRes.before : data);
+    return { ok: false, reason: "changed" };
+  }
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      let srcOk = false;
+      await vault.process(draft.file, (data) => {
+        if (data !== afterSource) return data;
+        srcOk = true;
+        return beforeSource;
+      });
+      if (!srcOk) return false;
+      if (tgtRes.created) await vault.process(tgtRes.file, () => "");
+      else await vault.process(tgtRes.file, (data) => data === tgtRes.after ? tgtRes.before : data);
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function keepPlainDraft(plugin, draft) {
+  const next = stripCognitiveMarks(unCloze(draft.text.replace(CARD_TAG_STRIP_RE, "")));
+  let beforeSource = "", afterSource = "", ok = false;
+  await plugin.app.vault.process(draft.file, (data) => {
+    beforeSource = data;
+    const L = data.split("\n"), n = draft.text.split("\n").length;
+    if (L.slice(draft.line, draft.line + n).join("\n") !== draft.text) return data;
+    L.splice(draft.line, n, ...next.split("\n"));
+    ok = true;
+    afterSource = L.join("\n");
+    return afterSource;
+  });
+  if (!ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      let restored = false;
+      await plugin.app.vault.process(draft.file, (data) => {
+        if (data !== afterSource) return data;
+        restored = true;
+        return beforeSource;
+      });
+      if (restored) plugin.poolService.cache = null;
+      return restored;
+    }
+  };
+}
+async function toggleTutorDone(plugin, item) {
+  const next = item.text.replace(/^(\s*-\s+\[)\s(\])/, "$1x$2");
+  if (next === item.text) return { ok: false, reason: "changed" };
+  let ok = false;
+  await plugin.app.vault.process(item.file, (data) => {
+    const L = data.split("\n");
+    if (L[item.line] !== item.text) return data;
+    L[item.line] = next;
+    ok = true;
+    return L.join("\n");
+  });
+  if (!ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      let restored = false;
+      await plugin.app.vault.process(item.file, (data) => {
+        const L = data.split("\n");
+        if (L[item.line] !== next) return data;
+        L[item.line] = item.text;
+        restored = true;
+        return L.join("\n");
+      });
+      if (restored) plugin.poolService.cache = null;
+      return restored;
+    }
+  };
+}
+
+// src/triage-view.js
+async function copyTutorPrompt(text) {
+  try {
+    await window.navigator?.clipboard?.writeText(text);
+    new import_obsidian8.Notice(t("tutorCopied"));
+  } catch (e) {
+    new import_obsidian8.Notice(t("tutorCopyFail", { e: e?.message || e }));
+  }
+}
+function buildCardTutorPrompt(it, reason) {
+  const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
+  const pathLoc = `${it.file.path}#L${it.line + 1}`;
+  return formatTutorPrompt(t("tutorPrompt"), {
+    typeOrTutor: it.type || (it.kind === "card" ? t("kCard") : t("kCloze")),
+    contextOrSrc: ctx ? `${pathLoc} (${ctx})` : pathLoc,
+    text: cardMd(it.text),
+    reason: reason || t("tutorManual")
+  });
+}
+async function openMetaSrc(app, src, fallbackFile, fallbackLine = 0, evt = null) {
+  const ref = parseSrcRef(src);
+  if (!ref) {
+    if (fallbackFile) await openAt(app, fallbackFile, fallbackLine, evt);
+    return;
+  }
+  if (ref.kind === "session") {
+    try {
+      await window.navigator?.clipboard?.writeText(ref.raw);
+    } catch {
+    }
+    new import_obsidian8.Notice(t("srcCopied", { s: ref.raw }));
+    return;
+  }
+  const f = app.vault.getAbstractFileByPath(ref.path);
+  if (!f) {
+    new import_obsidian8.Notice(t("srcMissing", { s: ref.path }));
+    return;
+  }
+  let line = ref.line ?? 0;
+  if (ref.blockId) {
+    const hit = app.metadataCache.getFileCache(f)?.blocks?.[ref.blockId]?.position?.start?.line;
+    if (hit != null) line = hit;
+    else new import_obsidian8.Notice(t("srcFallback"));
+  }
+  await openAt(app, f, line, evt);
+}
+function undoNotice(msg, undoFn) {
+  if (!undoFn) {
+    new import_obsidian8.Notice(msg);
+    return;
+  }
+  new import_obsidian8.Notice(createFragment((f) => {
+    f.appendText(msg);
+    f.createEl("button", { text: t("undo") }).onclick = async () => new import_obsidian8.Notice(t(await undoFn() ? "undone" : "cantUndo"));
+  }), 1e4);
+}
+function renderLeechBar(view, cardEl, st, onUncard) {
+  cardEl.querySelector(".cw-leech")?.remove();
+  const p = view.plugin, lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
+  const lapses = Number(st.card?.lapses) || 0;
+  if (!st.revealed || st.answered || !lt || lapses < lt) return;
+  const bar = cardEl.createDiv({ cls: "cw-leech" });
+  bar.createSpan({ cls: "cw-leech-msg", text: t("leechMsg", { n: lapses }) });
+  const btns = bar.createSpan({ cls: "cw-leech-btns" });
+  btns.createEl("button", { text: t("copyTutor") }).onclick = (evt) => {
+    evt.stopPropagation();
+    copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
+  };
+  if (!p.mobile && st.card?.cardId) {
+    btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
+      evt.stopPropagation();
+      try {
+        const res = await p.ankiClient.suspendCard(st.card.cardId);
+        p.sync.snapSoon();
+        undoNotice(t("suspendedOne"), res.undo);
+        st.done?.();
+      } catch (e) {
+        new import_obsidian8.Notice(t("notRecorded", { e: e.message || e }));
+      }
+    };
+  }
+  btns.createEl("button", { text: t("uncardShort") }).onclick = (evt) => {
+    evt.stopPropagation();
+    onUncard();
+  };
+}
+function renderSrcLink(view, wrap, item) {
+  const src = item.meta?.src;
+  if (!src) return;
+  const a = wrap.createEl("button", { cls: "cw-src-link", text: src });
+  a.onclick = (evt) => {
+    evt.stopPropagation();
+    openMetaSrc(view.app, src, item.file, item.line, evt);
+  };
+}
+function renderInboxCard(view, box, d, todayIso) {
+  const p = view.plugin, card = box.createDiv({ cls: "cw-card cw-triage-card" });
+  const meta = card.createDiv({ cls: "cw-triage-meta" });
+  meta.createSpan({ text: `${d.file.basename} · ${t("draftStats", { c: d.cardCount, b: d.blankCount })}` });
+  if (d.type) meta.createSpan({ cls: "cw-type-badge", text: d.type });
+  if (!d.hasLink) meta.createSpan({ cls: "cw-muted-tag", text: t("noLinkTag") });
+  if (d.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: d.meta.reason });
+  const body = card.createDiv({ cls: "cw-text cw-md markdown-rendered" });
+  import_obsidian8.MarkdownRenderer.render(view.app, cardMd(d.text), body, d.file.path, view);
+  renderSrcLink(view, card, d);
+  const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
+  actions.createEl("button", { text: t("promote"), cls: "mod-cta" }).onclick = async () => {
+    const res = await promoteDraft(p, d);
+    if (!res.ok) {
+      new import_obsidian8.Notice(t(res.reason, { p: res.targetPath || "" }));
+      return;
+    }
+    undoNotice(t("promotedTo", { p: res.targetPath }), async () => {
+      const ok = await res.undo();
+      view.render();
+      return ok;
+    });
+    view.render();
+  };
+  actions.createEl("button", { text: t("dismiss") }).onclick = async () => {
+    const res = await dismissDraft(p, d, todayIso);
+    if (!res.ok) {
+      new import_obsidian8.Notice(t(res.reason));
+      return;
+    }
+    undoNotice(t("dismissedMsg"), async () => {
+      const ok = await res.undo();
+      view.render();
+      return ok;
+    });
+    view.render();
+  };
+  actions.createEl("button", { text: t("toTutor") }).onclick = async () => {
+    const res = await moveDraftToTutor(p, d);
+    if (!res.ok) {
+      new import_obsidian8.Notice(t(res.reason));
+      return;
+    }
+    undoNotice(t("movedTutorMsg"), async () => {
+      const ok = await res.undo();
+      view.render();
+      return ok;
+    });
+    view.render();
+  };
+  actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet" }).onclick = async () => {
+    const res = await deferDraft(p, d, todayIso);
+    if (!res.ok) {
+      new import_obsidian8.Notice(t(res.reason));
+      return;
+    }
+    new import_obsidian8.Notice(t("deferredTo", { d: res.cool }));
+    view.render();
+  };
+  card.addEventListener("contextmenu", (evt) => {
+    evt.preventDefault();
+    evt.stopPropagation();
+    const menu = new import_obsidian8.Menu();
+    menu.addItem((i) => i.setTitle(t("keepPlain")).setIcon("eraser").onClick(async () => {
+      const res = await keepPlainDraft(p, d);
+      if (!res.ok) {
+        new import_obsidian8.Notice(t(res.reason));
+        return;
+      }
+      undoNotice(t("keptPlainMsg"), async () => {
+        const ok = await res.undo();
+        view.render();
+        return ok;
+      });
+      view.render();
+    }));
+    menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openMetaSrc(view.app, d.meta?.src, d.file, d.line)));
+    menu.showAtMouseEvent(evt);
+  });
+}
+function renderInboxTab(view, sec, pool, todayIso) {
+  const drafts = pool.inbox || [];
+  if (!drafts.length) {
+    sec.createDiv({ cls: "cw-hint", text: t("inboxEmpty") });
+    return;
+  }
+  const ready = [], cooling = [], stale = [];
+  for (const d of drafts) {
+    const cool = d.meta?.cool || "";
+    const age = diffIsoDays(d.dateIso, todayIso);
+    if (cool && cool > todayIso) cooling.push(d);
+    else if (age > INBOX_STALE_DAYS) stale.push(d);
+    else ready.push(d);
+  }
+  for (const d of ready) renderInboxCard(view, sec, d, todayIso);
+  if (cooling.length) {
+    const det = sec.createEl("details", { cls: "cw-triage-details" });
+    det.createEl("summary", { text: t("coolingH", { n: cooling.length }) });
+    for (const d of cooling) {
+      const row = det.createDiv({ cls: "cw-tutor-row" });
+      row.createSpan({ text: `${d.file.basename} · ${t("coolUntil", { d: d.meta.cool })}` });
+      row.createSpan({ cls: "cw-hint", text: cardMd(d.text).split("\n")[0].slice(0, 60) });
+    }
+  }
+  if (stale.length) {
+    const det = sec.createEl("details", { cls: "cw-triage-details" });
+    const sum = det.createEl("summary");
+    sum.createSpan({ text: t("staleH", { n: stale.length }) });
+    const btn = sum.createEl("button", { text: t("dismissAllStale"), cls: "cw-btn-quiet" });
+    btn.onclick = async (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      const res = await dismissMany(view.plugin, stale, todayIso);
+      if (!res.ok) return;
+      undoNotice(t("dismissedManyMsg", { n: res.count }), async () => {
+        const ok = await res.undo();
+        view.render();
+        return ok;
+      });
+      view.render();
+    };
+    for (const d of stale) renderInboxCard(view, det, d, todayIso);
+  }
+}
+function renderTutorTab(view, sec, pool) {
+  const items = pool.tutor || [];
+  if (!items.length) {
+    sec.createDiv({ cls: "cw-hint", text: t("tutorEmpty") });
+    return;
+  }
+  for (const it of items) {
+    const row = sec.createDiv({ cls: "cw-card cw-tutor-row" });
+    row.createDiv({ cls: "cw-text", text: it.summary });
+    const meta = row.createDiv({ cls: "cw-triage-meta" });
+    meta.createSpan({ text: it.file.basename });
+    if (it.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: it.meta.reason });
+    renderSrcLink(view, row, it);
+    const actions = row.createDiv({ cls: "cw-actions" });
+    actions.createEl("button", { text: t("copyTutor") }).onclick = () => {
+      copyTutorPrompt(formatTutorPrompt(t("tutorPrompt"), {
+        typeOrTutor: t("tutorLabel"),
+        contextOrSrc: it.meta?.src || `${it.file.path}#L${it.line + 1}`,
+        text: it.summary,
+        reason: it.meta?.reason || t("tutorLabel")
+      }));
+    };
+    actions.createEl("button", { text: t("tutorDone") }).onclick = async () => {
+      const res = await toggleTutorDone(view.plugin, it);
+      if (!res.ok) {
+        new import_obsidian8.Notice(t(res.reason));
+        return;
+      }
+      undoNotice(t("tutorDoneMsg"), async () => {
+        const ok = await res.undo();
+        view.render();
+        return ok;
+      });
+      view.render();
+    };
+  }
+}
+function renderWalkTabs(view, title, { mode, subj, hasLang, inboxOn, pool, todayBiz }) {
+  if (!hasLang && !inboxOn) return;
+  const p = view.plugin, tabs = title.createSpan({ cls: "cw-tabs" });
+  const readyCount = (pool.inbox || []).filter((d) => (!d.meta?.cool || d.meta.cool <= todayBiz) && diffIsoDays(d.dateIso, todayBiz) <= INBOX_STALE_DAYS).length;
+  const tutorCount = (pool.tutor || []).length;
+  const mk = (label, active, m, badge) => {
+    const b = tabs.createEl("button", { text: label, cls: active ? "is-active" : "" });
+    if (badge) b.createSpan({ cls: "cw-badge-cap", text: badge });
+    b.onclick = () => {
+      p.local.walkMode = m;
+      p.saveLocal();
+      view.render();
+    };
+  };
+  mk(t("tabMain"), mode === "main" || !!subj, "main");
+  if (hasLang) mk(t("tabLang"), mode === "lang", "lang");
+  if (inboxOn) {
+    mk(t("tabInbox"), mode === "inbox", "inbox", readyCount ? readyCount > INBOX_BADGE_CAP ? `${INBOX_BADGE_CAP}+` : String(readyCount) : "");
+    mk(t("tabTutor"), mode === "tutor", "tutor", tutorCount ? String(tutorCount) : "");
+  }
+}
+function renderPacingSlot(view, sec, pool, stale) {
+  const p = view.plugin, slot = sec.createDiv();
+  const cached = p.ankiClient.pacingCache;
+  const fresh = cached && Date.now() - cached.at < PACING_TTL_MS;
+  const nids = fresh ? null : new Set(allCards(pool).map((it) => p.ankiClient.nidOf(it)).filter(Boolean));
+  p.ankiClient.recentAddedCount(nids).then((cnt) => {
+    if (stale() || !slot.isConnected || cnt == null) return;
+    const goal = p.tracker.goalTarget();
+    if (cnt / 14 * 8 > goal) slot.createDiv({ cls: "cw-pacing-hint", text: t("pacingHint", { c: cnt, g: goal }) });
+  });
+}
+function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since, subj, canDraw }) {
+  if (!typeRules.length) return;
+  const p = view.plugin, row = sec.createDiv({ cls: "cw-subjects cw-types" });
+  const list = allCards(pool).filter((it) => !it.lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && canDraw(it));
+  const counts = {};
+  for (const it of list) if (it.type) counts[it.type] = (counts[it.type] || 0) + 1;
+  const add = (val, label, k) => {
+    const b = row.createEl("button", { cls: "cw-subject" + (typeFilter === val ? " is-active" : "") });
+    b.createSpan({ text: label });
+    b.createSpan({ cls: "cw-subject-n", text: String(k) });
+    b.onclick = () => {
+      p.local.walkType = val;
+      p.saveLocal();
+      view.render();
+    };
+  };
+  add("", t("all"), list.length);
+  for (const r of typeRules) {
+    const k = counts[r.name] || 0;
+    if (k || typeFilter === r.name) add(r.name, r.name, k);
+  }
+}
+function showWalkCardMenu(view, evt, it, onUncard) {
+  evt.preventDefault();
+  evt.stopPropagation();
+  const menu = new import_obsidian8.Menu();
+  menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
+  menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(() => copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))));
+  menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(view.app, it.file, it.line)));
+  menu.showAtMouseEvent(evt);
+}
+
 // src/view.js
 function createCardState(it, prev, full, hidden, done) {
   return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, it, goal: !!it.again, done };
 }
-var CardView = class _CardView extends import_obsidian7.ItemView {
+var CardView = class _CardView extends import_obsidian9.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -2195,13 +3293,14 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
   async onOpen() {
     this.registerDomEvent(document, "keydown", (evt) => this.onKey(evt));
     this.registerDomEvent(document, "keydown", (evt) => this.focus.onEscape(evt, _CardView), true);
-    this.scope = new import_obsidian7.Scope(this.app.scope);
+    this.scope = new import_obsidian9.Scope(this.app.scope);
     this.register(() => this.focus.dispose());
     this.plugin.tracker.mark = Date.now();
     await this.render();
     this.plugin.sync.poll();
   }
   onKey(evt) {
+    if (this.activeMode === "inbox" || this.activeMode === "tutor") return;
     if (this.app.workspace.getActiveViewOfType(_CardView) !== this || evt.metaKey || evt.ctrlKey || evt.altKey || evt.isComposing) return;
     if (evt.target instanceof HTMLElement && evt.target.closest("input, textarea, select, [contenteditable='true']")) return;
     const cards = [...this.contentEl.querySelectorAll(LIVE_SEL)], c = this.selected?.isConnected && this.selected.matches(LIVE_SEL) ? this.selected : null;
@@ -2247,16 +3346,22 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     this.backBtn = btns.createEl("button", { text: "↶", attr: { "aria-label": t("backTip") } });
     this.backBtn.onclick = () => this.back();
     this.backBtn.disabled = !this.history?.length;
-    btns.createEl("button", { text: "◎", cls: "cw-focus-btn", attr: { "aria-label": t("focusTip") } }).onclick = () => this.focus.focused ? this.focus.exit() : this.focus.enter();
+    this.focusBtn = btns.createEl("button", { text: "◎", cls: "cw-focus-btn", attr: { "aria-label": t("focusTip") } });
+    this.focusBtn.onclick = () => {
+      if (this.focusBtn.disabled) return;
+      if (this.focus.focused) this.focus.exit();
+      else this.focus.enter();
+    };
     btns.createEl("button", { text: "↻", attr: { "aria-label": t("againTip") } }).onclick = () => {
-      this.shift++;
+      if (this.activeMode === "inbox" || this.activeMode === "tutor") p.poolService.cache = null;
+      else this.shift++;
       this.render();
     };
     this.pauseBtn = p.settings.reviewLog ? btns.createEl("button", { cls: "cw-pause-btn" }) : null;
     if (this.pauseBtn) this.pauseBtn.onclick = () => p.tracker.setPaused(!p.tracker.paused);
     this.updatePause();
     this.syncEl = top.createDiv({ cls: "cw-sync" });
-    this.renderSync();
+    renderSync(this);
     this.goalEl = top.createDiv({ cls: "cw-goal" });
     this.updateGoal();
     await this.renderWalk(el, today, stale);
@@ -2273,52 +3378,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     this.pauseBtn.setAttr("aria-label", t(on ? "resumeTip" : "pauseTip"));
   }
   renderSync() {
-    const el = this.syncEl;
-    if (!el?.isConnected) return;
-    const p = this.plugin, v = p.sync.statusView();
-    el.empty();
-    el.className = `cw-sync is-${v.level}`;
-    const line = el.createDiv({ cls: "cw-sync-line" });
-    line.createSpan({ cls: "cw-dot" });
-    line.createSpan({ cls: "cw-sync-text", text: v.text });
-    if (p.sync.relay.on) line.createSpan({ cls: "cw-sync-caret", text: this.syncOpen ? "▾" : "▸" });
-    if (v.sub) el.createDiv({ cls: "cw-sync-sub", text: v.sub });
-    if (v.hint) el.createDiv({ cls: "cw-sync-hint", text: v.hint });
-    line.onclick = () => {
-      if (!p.sync.relay.on) return;
-      this.syncOpen = !this.syncOpen;
-      if (this.syncOpen) p.sync.poll();
-      this.renderSync();
-    };
-    if (this.syncOpen && p.sync.relay.on) this.renderSyncDetail(el.createDiv({ cls: "cw-sync-detail" }));
-  }
-  renderSyncDetail(box) {
-    const p = this.plugin, now = Date.now();
-    box.createDiv({ cls: "cw-sync-h", text: t("devices") });
-    for (const [id, d] of Object.entries(p.sync.devices || {}).sort((a, b) => b[1].at - a[1].at)) {
-      const row = box.createDiv({ cls: "cw-dev" + (now - d.at < (d.kind === "mobile" ? PHONE_ACTIVE_MS : ONLINE_MS) ? " is-on" : "") });
-      row.createSpan({ text: (d.kind === "mobile" ? "📱 " : "💻 ") + (d.name || id) + (id === p.local.dev ? t("thisDev") : "") });
-      row.createSpan({ cls: "cw-dev-at", text: ago(d.at) + (d.kind === "desktop" ? ` · ${d.anki ? t("ankiOn") : t("ankiOff")}` : "") });
-    }
-    box.createDiv({ cls: "cw-sync-h", text: t("recent") });
-    const list = p.sync.recentAnswers();
-    if (!list.length) {
-      box.createDiv({ cls: "cw-hint", text: t("none") });
-      return;
-    }
-    const step = (st, label, done, warn) => st.createSpan({ cls: "cw-stage" + (done ? " is-done" : "") + (warn ? " is-bad" : ""), text: label });
-    for (const x of list.slice(0, 30)) {
-      const row = box.createDiv({ cls: "cw-ans" }), stage = x.state;
-      row.createSpan({ cls: "cw-ans-at", text: (0, import_obsidian7.moment)(x.at).format("HH:mm") });
-      row.createSpan({ cls: `cw-ans-ease is-${x.ease}`, text: t("ease" + x.ease) });
-      row.createSpan({ cls: "cw-ans-dev", text: p.sync.devName(x.dev) });
-      const st = row.createSpan({ cls: "cw-stages" });
-      step(st, t("stSaved"), true);
-      st.createSpan({ cls: "cw-stage-sep", text: "→" });
-      step(st, t("stUp"), stage !== "local");
-      st.createSpan({ cls: "cw-stage-sep", text: "→" });
-      step(st, stage === "rejected" ? t("rejectedAs", { e: x.err || "" }) : stage === "applied" ? `${t("stAnki")} · ${x.ivl ? t("ivl", { n: x.ivl }) : t("ivl0")}` : t("stAnki"), stage === "applied", stage === "rejected");
-    }
+    renderSync(this);
   }
   updateGoal() {
     const g = this.goalEl;
@@ -2333,11 +3393,11 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       const row = g.createDiv({ cls: "cw-streak" }), today = todayKey();
       const n = (d) => Math.max(days[d] || 0, p.tracker.dayCount(d));
       for (let i = 13; i >= 0; i--) {
-        const d = (0, import_obsidian7.moment)().subtract(i, "days").format("YYYY-MM-DD"), k = n(d);
+        const d = (0, import_obsidian9.moment)().subtract(i, "days").format("YYYY-MM-DD"), k = n(d);
         row.createSpan({ cls: "cw-day" + (k >= goal ? " is-met" : k ? " is-some" : ""), attr: { "aria-label": t("dayTip", { d, n: k }) } });
       }
       let streak = 0;
-      for (let i = n(today) ? 0 : 1; n((0, import_obsidian7.moment)().subtract(i, "days").format("YYYY-MM-DD")); i++) streak++;
+      for (let i = n(today) ? 0 : 1; n((0, import_obsidian9.moment)().subtract(i, "days").format("YYYY-MM-DD")); i++) streak++;
       row.createSpan({ cls: "cw-streak-text", text: streak ? t("streak", { n: streak }) : t("streak0") });
     } else p.ankiClient.reviewDays().then((ok) => {
       if (ok) this.updateGoal();
@@ -2353,7 +3413,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
   updateLeft() {
     const el = this.leftEl;
     if (!el?.isConnected) return;
-    const k = this.contentEl.querySelectorAll(LIVE_SEL + ":not(.is-prev)").length + (this.walkQueue?.length || 0);
+    const k = this.activeMode === "inbox" || this.activeMode === "tutor" ? 0 : this.contentEl.querySelectorAll(LIVE_SEL + ":not(.is-prev)").length + (this.walkQueue?.length || 0);
     el.setText(k ? t("left", { n: k }) : "");
   }
   walkFinished(box) {
@@ -2374,14 +3434,33 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     this.updateLeft();
   }
   async renderWalk(el, today, stale = () => false) {
-    const p = this.plugin, n = p.settings.reviewCount, subs = p.subjects.list(), hasLang = p.poolService.langOn(), want = p.local.walkMode;
-    const mode = want === "main" || want === "lang" && hasLang || want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other")) ? want : "main";
+    const p = this.plugin, n = p.settings.reviewCount, subs = p.subjects.list(), hasLang = p.poolService.langOn();
+    const inboxOn = !!String(p.settings.inboxFolder || "").trim(), want = p.local.walkMode;
+    const typeRules = parseCardTypes(p.settings.cardTypes);
+    const typeFilter = typeRules.some((r) => r.name === p.local.walkType) ? p.local.walkType : "";
+    const mode = want === "main" || want === "lang" && hasLang || (want === "inbox" || want === "tutor") && inboxOn || want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other")) ? want : "main";
+    this.activeMode = mode;
+    const triage = mode === "inbox" || mode === "tutor";
+    if (triage && this.focus.focused) this.focus.exit();
+    if (this.focusBtn) this.focusBtn.disabled = triage;
+    if (this.backBtn) this.backBtn.disabled = triage || !this.history?.length;
     const subj = mode.startsWith("s:") ? mode.slice(2) : null;
     const range = WALK_RANGES.some((r) => r[0] === p.local.walkRange) ? p.local.walkRange : "all";
     const days = WALK_RANGES.find((r) => r[0] === range)[2];
-    const since = days ? (0, import_obsidian7.moment)(today, "YYYY-MM-DD").subtract(days - 1, "days").valueOf() : -Infinity;
+    const since = days ? (0, import_obsidian9.moment)(today, "YYYY-MM-DD").subtract(days - 1, "days").valueOf() : -Infinity;
     const pool = await p.poolService.walk();
     if (stale()) return;
+    const todayBiz = p.tracker.businessDay();
+    const s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
+    renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
+    if (mode === "inbox") {
+      renderInboxTab(this, s, pool, todayBiz);
+      return;
+    }
+    if (mode === "tutor") {
+      renderTutorTab(this, s, pool);
+      return;
+    }
     const lang2 = mode === "lang";
     let notes = null;
     if (p.settings.ankiReview) {
@@ -2391,7 +3470,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       }
     }
     if (stale()) return;
-    const inScope = (it) => !!it.lang === lang2 && it.at >= since && (!subj || p.subjects.of(it) === subj);
+    const inScope = (it) => !!it.lang === lang2 && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang2 || !typeFilter || it.type === typeFilter);
     const canDraw = (it) => {
       if (!notes) return true;
       const nid = p.ankiClient.nidOf(it);
@@ -2399,28 +3478,17 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     };
     const pick = (arr) => arr.filter((it) => inScope(it) && canDraw(it));
     const src = { card: pick(pool.card), cloze: pick(pool.cloze) }, dueN = notes?.due || /* @__PURE__ */ new Set();
-    const rand = rng(today + "#" + this.shift + "#" + mode + "#" + range), weigh = p.poolService.drawWeigher(notes), shuffle = (arr, r) => weightedShuffle(arr, r, weigh);
+    const rand = rng(today + "#" + this.shift + "#" + mode + "#" + range + "#" + typeFilter), weigh = p.poolService.drawWeigher(notes), shuffle = (arr, r) => weightedShuffle(arr, r, weigh);
     const due = dueN.size ? shuffle([...src.card, ...src.cloze].filter((it) => dueN.has(p.ankiClient.nidOf(it))), rand) : [];
-    const s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
     h.createEl("span", { cls: "cw-hint", text: t("counts", { c: src.card.length, z: src.cloze.length }) + (due.length ? t("dueN", { n: due.length }) : "") });
     this.leftEl = h.createSpan({ cls: "cw-hint cw-left" });
-    const mkTab = (wrap, label, active, fn) => {
-      wrap.createEl("button", { text: label, cls: active ? "is-active" : "" }).onclick = fn;
-    };
-    if (hasLang) {
-      const tabs = title.createSpan({ cls: "cw-tabs" });
-      for (const [m, label] of [["main", t("tabMain")], ["lang", t("tabLang")]]) mkTab(tabs, label, m === mode || m === "main" && subj, async () => {
-        p.local.walkMode = m;
-        p.saveLocal();
-        this.render();
-      });
-    }
     const rtabs = title.createSpan({ cls: "cw-tabs cw-range" });
-    for (const [r, key] of WALK_RANGES) mkTab(rtabs, t(key), r === range, async () => {
+    for (const [r, key] of WALK_RANGES) rtabs.createEl("button", { text: t(key), cls: r === range ? "is-active" : "" }).onclick = async () => {
       p.local.walkRange = r;
       p.saveLocal();
       this.render();
-    });
+    };
+    if (!p.mobile && p.settings.ankiReview && !lang2) renderPacingSlot(this, s, pool, stale);
     if (subs.length && (mode === "main" || subj)) {
       const row = s.createDiv({ cls: "cw-subjects" }), inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it)), count = {};
       for (const it of inRange) {
@@ -2440,6 +3508,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
         };
       }
     }
+    if (!lang2) renderTypeChips(this, s, { typeRules, typeFilter, pool, since, subj, canDraw });
     const order = [...due], taken = new Set(due);
     const lists = weightedShuffle(Object.keys(src), rand, () => 1).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
     for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) order.push(l[i]);
@@ -2449,7 +3518,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     }
     if (!order.length) {
       const held = allCards(pool).some(inScope);
-      s.createDiv({ cls: "cw-hint", text: held ? t("emptyDue") : lang2 ? t("emptyLang") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
+      s.createDiv({ cls: "cw-hint", text: held ? t("emptyDue") : lang2 ? t("emptyLang") : typeFilter ? t("emptyType") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
       return;
     }
     this.walkBox = s;
@@ -2504,7 +3573,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     if (!c?.isConnected) {
       const h = this.history || [];
       if (depth > h.length || !box?.isConnected) {
-        new import_obsidian7.Notice(t("noPrev"));
+        new import_obsidian9.Notice(t("noPrev"));
         return;
       }
       c = this.walkCard(box, h[h.length - depth], depth);
@@ -2530,7 +3599,9 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     const p = this.plugin, c = parent.createDiv({ cls: `cw-card cw-walk is-${it.kind}` + (prev ? " is-prev" : "") });
     const jd = p.poolService.journalDate(it.file), where = jd ? jd.format("YYYY-MM-DD") : it.file.basename;
     const subj = !it.lang && p.subjects.list().length ? ` · ${p.subjects.of(it)}` : "";
-    c.createDiv({ cls: "cw-meta" }).createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
+    const metaEl = c.createDiv({ cls: "cw-meta" });
+    metaEl.createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
+    if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
     const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
     body.addEventListener("click", (evt) => {
       const a = evt.target.closest("a.internal-link");
@@ -2540,7 +3611,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       }
       evt.preventDefault();
       evt.stopPropagation();
-      this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), it.file.path, import_obsidian7.Keymap.isModEvent(evt));
+      this.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), it.file.path, import_obsidian9.Keymap.isModEvent(evt));
     });
     const md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
     const hiddenOf = (target) => it.kind === "card" ? lines[0] + (lines.length > 1 ? "\n\n…" : "") : clozeMask(md, target);
@@ -2552,13 +3623,13 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
         const L = (await this.app.vault.cachedRead(it.file)).split("\n"), items = this.app.metadataCache.getFileCache(it.file)?.listItems || [], end = listEnds(items).get(x.line);
         if (seq !== st.paintSeq) return;
         if (end == null || L.slice(it.line, it.end + 1).join("\n") !== it.text) {
-          new import_obsidian7.Notice(t("ctxStale"));
+          new import_obsidian9.Notice(t("ctxStale"));
           st.level = null;
           crumbs();
         } else out = ctxMd(L, x.line, end, it, !st.revealed && it.kind === "card" ? lines[0] + (lines.length > 1 ? "\n	- …" : "") : m);
       }
       body.empty();
-      await import_obsidian7.MarkdownRenderer.render(this.app, out, body, it.file.path, this);
+      await import_obsidian9.MarkdownRenderer.render(this.app, out, body, it.file.path, this);
       if (seq !== st.paintSeq || out === m) return;
       const tw = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
       let n;
@@ -2576,7 +3647,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
         const tx = plain(x.text), a = bc.createSpan({ cls: "cw-crumb", text: tx.length > 40 ? tx.slice(0, 39) + "…" : tx, attr: { "aria-label": (tx.length > 40 ? tx + "\n" : "") + t("crumbTip") } });
         a.onclick = (evt) => {
           evt.stopPropagation();
-          if (import_obsidian7.Keymap.isModEvent(evt)) openAt(this.app, it.file, x.line, evt);
+          if (import_obsidian9.Keymap.isModEvent(evt)) openAt(this.app, it.file, x.line, evt);
           else {
             st.level = i;
             crumbs();
@@ -2600,13 +3671,36 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       c.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
       c.addEventListener("mousedown", () => this.select(c));
       c.onclick = (evt) => {
-        if (import_obsidian7.Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt);
+        if (import_obsidian9.Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt);
       };
       return c;
     }
+    const doUncard = async () => {
+      const res = await p.poolService.uncard(it);
+      if (!res.ok) {
+        new import_obsidian9.Notice(t(res.reason));
+        return;
+      }
+      new import_obsidian9.Notice(createFragment((f) => {
+        f.appendText(t("uncarded", { f: it.file.basename }));
+        f.createEl("button", { text: t("undo") }).onclick = async () => new import_obsidian9.Notice(t(await res.undo() ? "undone" : "cantUndo"));
+      }), 1e4);
+      if (p.settings.fxSound) FX.erase(fxVol(p.settings));
+      this.dismissWalk(c);
+    };
     const row = c.createDiv({ cls: "cw-actions" }), anki = p.settings.ankiReview ? c.createDiv({ cls: "cw-anki", text: "…" }) : null;
     const onTarget = () => {
       if (!st.revealed && it.kind === "cloze" && st.target) paint();
+    };
+    const addPostReveal = () => {
+      if (!st.revealed || st.answered) return;
+      row.querySelector(".cw-uncard-btn")?.remove();
+      const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
+      ub.onclick = (evt) => {
+        evt.stopPropagation();
+        doUncard();
+      };
+      renderLeechBar(this, c, st, doUncard);
     };
     const reveal = () => {
       st.revealed = true;
@@ -2616,44 +3710,28 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       p.tracker.spend(st);
       p.tracker.tick(st, "look");
       if (st.reviewable) this.answerButtons(row, anki, st);
+      addPostReveal();
     };
     if (hiddenOf(null) !== full) row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => {
       evt.stopPropagation();
       reveal();
     };
-    c.cwState = { st, refill: () => anki && !st.answered && this.fill(it, anki, row, st, onTarget) };
-    if (anki) this.fill(it, anki, row, st, onTarget);
+    else addPostReveal();
+    c.cwState = { st, refill: () => anki && !st.answered && this.fill(it, anki, row, st, onTarget, addPostReveal) };
+    if (anki) this.fill(it, anki, row, st, onTarget, addPostReveal);
     c.addEventListener("mousedown", () => this.select(c));
     c.onclick = (evt) => {
-      if (import_obsidian7.Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt);
+      if (import_obsidian9.Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt);
     };
-    c.addEventListener("contextmenu", (evt) => {
-      evt.preventDefault();
-      evt.stopPropagation();
-      const menu = new import_obsidian7.Menu();
-      menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(async () => {
-        const res = await p.poolService.uncard(it);
-        if (!res.ok) {
-          new import_obsidian7.Notice(t(res.reason));
-          return;
-        }
-        new import_obsidian7.Notice(createFragment((f) => {
-          f.appendText(t("uncarded", { f: it.file.basename }));
-          f.createEl("button", { text: t("undo") }).onclick = async () => new import_obsidian7.Notice(t(await res.undo() ? "undone" : "cantUndo"));
-        }), 1e4);
-        if (p.settings.fxSound) FX.erase(fxVol(p.settings));
-        this.dismissWalk(c);
-      }));
-      menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(this.app, it.file, it.line)));
-      menu.showAtMouseEvent(evt);
-    });
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(this, evt, it, doUncard));
     return c;
   }
   recheck() {
     for (const c of this.contentEl.querySelectorAll(LIVE_SEL)) c.cwState?.refill();
   }
-  fill(it, el, row, st, onTarget) {
-    return this.plugin.mobile ? this.fillSnap(it, el, row, st) : this.fillAnki(it, el, row, st, onTarget);
+  fill(it, el, row, st, onTarget, onPostReveal) {
+    const done = () => this.plugin.mobile ? this.fillSnap(it, el, row, st) : this.fillAnki(it, el, row, st, onTarget, onPostReveal);
+    return done().then(() => onPostReveal?.());
   }
   setReviewable(el, row, st, ok) {
     const was = st.reviewable;
@@ -2671,7 +3749,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
     el.setText(t(key, vars));
     this.setReviewable(el, row, st, false);
   }
-  async fillAnki(it, el, row, st, onTarget) {
+  async fillAnki(it, el, row, st, onTarget, onPostReveal) {
     const p = this.plugin;
     el.empty();
     el.removeClass("is-off");
@@ -2688,7 +3766,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
       el.setText(t("ankiDown"));
       el.createEl("button", { text: t("retry") }).onclick = (evt) => {
         evt.stopPropagation();
-        this.fillAnki(it, el, row, st, onTarget);
+        this.fill(it, el, row, st, onTarget, onPostReveal);
       };
       this.setReviewable(el, row, st, false);
       return;
@@ -2750,6 +3828,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
             this.updateLeft();
           }
           row.empty();
+          row.closest(".cw-card")?.querySelector(".cw-leech")?.remove();
           el.removeClass("is-off");
           el.addClass("is-done");
           el.setText(label);
@@ -2772,7 +3851,7 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
           }
         } catch (e) {
           row.querySelectorAll("button").forEach((x) => x.disabled = false);
-          new import_obsidian7.Notice(t("notRecorded", { e: e.message || e }));
+          new import_obsidian9.Notice(t("notRecorded", { e: e.message || e }));
         }
       };
     }
@@ -2780,8 +3859,8 @@ var CardView = class _CardView extends import_obsidian7.ItemView {
 };
 
 // src/settings.js
-var import_obsidian8 = require("obsidian");
-var CWSettings = class extends import_obsidian8.PluginSettingTab {
+var import_obsidian10 = require("obsidian");
+var CWSettings = class extends import_obsidian10.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -2791,24 +3870,24 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
     c.empty();
     const p = this.plugin, s = p.settings;
     const save = () => p.saveSettings();
-    const text = (name, desc, key) => new import_obsidian8.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key] ?? "")).onChange(async (v) => {
+    const text = (name, desc, key) => new import_obsidian10.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key] ?? "")).onChange(async (v) => {
       s[key] = v;
       await save();
     }));
-    const num = (name, desc, key, min = 1, float = false) => new import_obsidian8.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key])).onChange(async (v) => {
+    const num = (name, desc, key, min = 1, float = false) => new import_obsidian10.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key])).onChange(async (v) => {
       const n = float ? parseFloat(v) : parseInt(v);
       if (n >= min) {
         s[key] = n;
         await save();
       }
     }));
-    const tog = (name, desc, key) => new import_obsidian8.Setting(c).setName(name).setDesc(desc || "").addToggle((x) => x.setValue(!!s[key]).onChange(async (v) => {
+    const tog = (name, desc, key) => new import_obsidian10.Setting(c).setName(name).setDesc(desc || "").addToggle((x) => x.setValue(!!s[key]).onChange(async (v) => {
       s[key] = v;
       await save();
     }));
     const area = (name, desc, key, rows) => {
       let ta;
-      new import_obsidian8.Setting(c).setName(name).setDesc(desc).addTextArea((x) => {
+      new import_obsidian10.Setting(c).setName(name).setDesc(desc).addTextArea((x) => {
         ta = x;
         x.setValue(String(s[key] ?? "")).onChange(async (v) => {
           s[key] = v;
@@ -2819,20 +3898,20 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
       });
       return ta;
     };
-    new import_obsidian8.Setting(c).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
     text(t("sRelayUrl"), t("sRelayUrlD"), "relayUrl");
-    new import_obsidian8.Setting(c).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
+    new import_obsidian10.Setting(c).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
       x.inputEl.type = "password";
       x.setValue(String(s.relayToken || "")).onChange(async (v) => {
         s.relayToken = v;
         await save();
       });
     });
-    new import_obsidian8.Setting(c).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => {
+    new import_obsidian10.Setting(c).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => {
       p.local.name = v.trim() || p.local.name;
       p.saveLocal();
     }));
-    const test = new import_obsidian8.Setting(c).setName(t("sTest"));
+    const test = new import_obsidian10.Setting(c).setName(t("sTest"));
     test.addButton((b) => b.setButtonText(t("sTest")).onClick(async () => {
       const t0 = Date.now();
       try {
@@ -2844,7 +3923,7 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
         test.setDesc(t("sTestFail", { e: e.message || e }));
       }
     }));
-    new import_obsidian8.Setting(c).setName(t("sCards")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sCards")).setHeading();
     text(t("sJournal"), t("sJournalD"), "journalFolder");
     text(t("sExclude"), t("sExcludeD"), "excludeFolders");
     text(t("sPrivate"), t("sPrivateD"), "privateLinks");
@@ -2855,24 +3934,24 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
     let fillSubjBoost = () => {
     };
     subjArea.inputEl.addEventListener("blur", () => fillSubjBoost());
-    new import_obsidian8.Setting(c).setName(t("sSuggest")).setDesc(t("sSuggestD")).addButton((b) => b.setButtonText(t("sSuggestB")).onClick(async () => {
+    new import_obsidian10.Setting(c).setName(t("sSuggest")).setDesc(t("sSuggestD")).addButton((b) => b.setButtonText(t("sSuggestB")).onClick(async () => {
       b.setDisabled(true);
       try {
         const lines = await p.subjects.suggest();
         if (!lines.length) {
-          new import_obsidian8.Notice(t("suggestNone"));
+          new import_obsidian10.Notice(t("suggestNone"));
           return;
         }
         s.subjects = [String(s.subjects || "").trim(), ...lines].filter(Boolean).join("\n");
         subjArea.setValue(s.subjects);
         await save();
         fillSubjBoost();
-        new import_obsidian8.Notice(t("suggestAdded", { n: lines.length }));
+        new import_obsidian10.Notice(t("suggestAdded", { n: lines.length }));
       } finally {
         b.setDisabled(false);
       }
     }));
-    new import_obsidian8.Setting(c).setName(t("sWeight")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sWeight")).setHeading();
     num(t("sRecent"), t("sRecentD"), "recentBoost", 1, true);
     num(t("sDue"), t("sDueD"), "dueBoost", 1, true);
     area(t("sBoost"), t("sBoostD"), "boostLinks", 3);
@@ -2882,9 +3961,9 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
       subjBox.empty();
       const subs = p.subjects.list();
       if (!subs.length) return;
-      new import_obsidian8.Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
+      new import_obsidian10.Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
       for (const name of [...subs.map((x) => x.name), t("other")]) {
-        new import_obsidian8.Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
+        new import_obsidian10.Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
           const n = parseFloat(v);
           if (n >= 1) {
             (s.subjectBoost || (s.subjectBoost = {}))[name] = n;
@@ -2894,22 +3973,22 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
       }
     };
     fillSubjBoost();
-    new import_obsidian8.Setting(c).setName(t("sLang")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sLang")).setHeading();
     text(t("sLangP"), t("sLangPD"), "langPattern");
     text(t("sLangE"), t("sLangED"), "langExcept");
     tog(t("sLangG"), t("sLangGD"), "langGuess");
     text(t("sKnow"), t("sKnowD"), "knowledgeFolders");
-    new import_obsidian8.Setting(c).setName(t("sAnki")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sAnki")).setHeading();
     tog(t("sAnkiR"), t("sAnkiRD"), "ankiReview");
     text(t("sAnkiUrl"), "", "ankiUrl");
     tog(t("sDurChk"), t("sDurChkD"), "durationCheck");
     tog(t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
     tog(t("sLog"), t("sLogD"), "reviewLog");
     text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
-    new import_obsidian8.Setting(c).setName(t("sFx")).setHeading();
+    new import_obsidian10.Setting(c).setName(t("sFx")).setHeading();
     tog(t("sSound"), t("sSoundD"), "fxSound");
     tog(t("sAnim"), t("sAnimD"), "fxAnim");
-    new import_obsidian8.Setting(c).setName(t("sVol")).setDesc(t("sVolD")).addSlider((sl) => sl.setLimits(0, 100, 5).setValue(Number(s.fxVolume) || 0).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian10.Setting(c).setName(t("sVol")).setDesc(t("sVolD")).addSlider((sl) => sl.setLimits(0, 100, 5).setValue(Number(s.fxVolume) || 0).setDynamicTooltip().onChange(async (v) => {
       s.fxVolume = v;
       await save();
     })).addButton((b) => b.setButtonText(t("sTry")).onClick(() => {
@@ -2918,14 +3997,45 @@ var CWSettings = class extends import_obsidian8.PluginSettingTab {
       setTimeout(() => FX.down(fxVol(s)), 1500);
       setTimeout(() => FX.erase(fxVol(s)), 2400);
     }));
+    new import_obsidian10.Setting(c).setName(t("sCog")).setHeading();
+    const typeArea = area(t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);
+    typeArea.inputEl.addEventListener("change", () => {
+      p.poolService.cache = null;
+    });
+    const typeBox = c.createDiv();
+    const fillTypeBoost = () => {
+      typeBox.empty();
+      const rules = parseCardTypes(s.cardTypes);
+      if (!rules.length) return;
+      new import_obsidian10.Setting(typeBox).setName(t("sTypeBoost")).setDesc(t("sTypeBoostD"));
+      for (const r of rules) {
+        new import_obsidian10.Setting(typeBox).setName(`${r.name} (${r.tag})`).addText((x) => x.setValue(String(s.typeBoost?.[r.name] ?? 1)).onChange(async (v) => {
+          const n = parseFloat(v);
+          if (n >= 0.1) {
+            (s.typeBoost || (s.typeBoost = {}))[r.name] = n;
+            await save();
+          }
+        }));
+      }
+    };
+    typeArea.inputEl.addEventListener("blur", fillTypeBoost);
+    fillTypeBoost();
+    new import_obsidian10.Setting(c).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
+      s.inboxFolder = v;
+      p.poolService.cache = null;
+      await save();
+    }));
+    text(t("sPromoteTarget"), t("sPromoteTargetD"), "inboxPromoteTarget");
+    text(t("sInsertBefore"), t("sInsertBeforeD"), "inboxInsertBefore");
+    num(t("sLeech"), t("sLeechD"), "leechThreshold", 0);
   }
 };
 
 // src/main.js
-var CardWalk = class extends import_obsidian9.Plugin {
+var CardWalk = class extends import_obsidian11.Plugin {
   async onload() {
-    this.mobile = !!import_obsidian9.Platform?.isMobile;
-    initI18n(() => obsidian.getLanguage?.() || import_obsidian9.moment.locale() || "en");
+    this.mobile = !!import_obsidian11.Platform?.isMobile;
+    initI18n(() => obsidian.getLanguage?.() || import_obsidian11.moment.locale() || "en");
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     this.local = this.loadLocal();
     this.ankiClient = new AnkiClient(this);
@@ -2991,7 +4101,7 @@ var CardWalk = class extends import_obsidian9.Plugin {
     const bar = views.map((v) => v.goalEl).find((g) => g?.isConnected);
     if (this.settings.fxAnim && bar) setTimeout(() => FX.confetti(bar.getBoundingClientRect()), 250);
     if (this.settings.fxSound) setTimeout(() => FX.goal(fxVol(this.settings)), 250);
-    new import_obsidian9.Notice(t("goalDone", { goal }));
+    new import_obsidian11.Notice(t("goalDone", { goal }));
   }
   async saveSettings() {
     await this.saveData(this.settings);
@@ -3015,7 +4125,7 @@ var CardWalk = class extends import_obsidian9.Plugin {
     const m = this.mobile;
     const l = Object.assign({ goalHist: {}, walkMode: "main", walkRange: "all", lastAutoOpen: "", mine: [] }, this.lsGet("local") || {});
     if (!l.dev) l.dev = (m ? "m-" : "d-") + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    if (!l.name) l.name = m ? import_obsidian9.Platform.isIosApp ? import_obsidian9.Platform.isTablet ? "iPad" : "iPhone" : "Android" : import_obsidian9.Platform.isMacOS ? "Mac" : import_obsidian9.Platform.isWin ? "Windows" : "Linux";
+    if (!l.name) l.name = m ? import_obsidian11.Platform.isIosApp ? import_obsidian11.Platform.isTablet ? "iPad" : "iPhone" : "Android" : import_obsidian11.Platform.isMacOS ? "Mac" : import_obsidian11.Platform.isWin ? "Windows" : "Linux";
     this.lsSet("local", l);
     return l;
   }

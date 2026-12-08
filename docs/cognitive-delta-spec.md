@@ -1,6 +1,6 @@
 # Card Walk × Cognitive Delta：认知增量工作流与卡片分类 Spec
 
-- **状态**：Draft · 待 V1a 启动（2026-12-07）
+- **状态**：V1a++ & V1b（V1b-1 + 轻量 V1b-2）已实现并实库验证（2026-12-08）
 - **与 `DESIGN.md` 的关系**：[DESIGN.md](../DESIGN.md) 记录刷卡与 Upstash 同步设计；本文定义面向认知债务治理的分类契约、跨插件联动、候诊室分诊、Tutor 队列与演进规划。
 
 ---
@@ -60,12 +60,13 @@
 
 ```mermaid
 flowchart LR
-    SrcRaw["Agent Deck 上游记录\n(日记 🤖 · ❓ · ✍️ · Pin · 归档完成项)"] --> Delta["daily-delta Skill\n(Node ESM 预筛 + LLM 路由)"]
-    SrcMem["Dream 成品记忆\n(activeMemories 过滤后 lesson · pattern)"] --> Delta
+    SrcRaw["原始会话知识型追问\n(Antigravity · Claude · Codex USER_INPUT + AI回答)"] --> Delta["daily-delta Skill\n(Node ESM 预筛 + LLM 路由)"]
+    SrcDigest["日记知识提问\n(昨天的问题 · 手写问句 · 显式手标)"] --> Delta
+    SrcMem["Dream 成品记忆\n(activeMemories 过滤后 lesson · pattern · refuted)"] --> Delta
     VaultRef["库内参照\n(Concepts · 术语表 · 已有卡 · _dismissed.md)"] --> Delta
-    Delta -->|"临时细节"| Drop["留在 Agent Deck"]
+    Delta -->|"临时细节 / 派活伪提问"| Drop["丢弃出学习流"]
     Delta -->|"单项目术语"| Gloss["Projects/project/术语表.md\n(reviseGlossary)"]
-    Delta -->|"原子知识 (每日 3-5 张)"| Inbox["Card Inbox/YYYY-MM-DD.md"]
+    Delta -->|"原子知识 (每日 1-2 张)"| Inbox["Card Inbox/YYYY-MM-DD.md"]
     Delta -->|"心智模型 / 高风险决策"| TutorQ["Card Inbox/Tutor Queue.md"]
     Inbox -->|"冷静期后 Card Walk 审批"| Active["正式日记 / 笔记 → Flashcards → Anki"]
     Inbox -->|"放过且含 key"| DismissLog["Card Inbox/_dismissed.md\n(private: true)"]
@@ -104,7 +105,7 @@ flowchart LR
 > **问答卡标签顺序**：`flashcards-obsidian` 列表正则 `TR` 匹配行内 `#card`，但上级标题清洗函数 `kx()` 仅在文本以 `#card` 结尾时才剥离（`r.endsWith(tag)`）。因此 `#ct/*` 必须写在 `#card` **之前**。
 
 ### 4.2 `<!-- cw:... -->` 元数据规范
-- **可选 5 键**：`src`（`<relpath>#^<id>` 或 `<relpath>#L<line>`，严禁引用会被清理的 `^ad-*` 内部任务块号）、`cool`（`YYYY-MM-DD`）、`seen`（14 天次数）、`reason`（短文本）、`key`（上游块去重哈希）。
+- **可选 5 键**：`src`（库内 `<relpath>#^<id>` / `<relpath>#L<line>`，或本地会话 `<client>:<sessionId>#<loc>` 如 `agy:<convId>#S<step>` / `claude:<sessionId>#L<line>` / `codex:<sessionId>#L<line>`；严禁引用会被清理的 `^ad-*` / `^agy-*` / `^codex-*` / `^claude-*` 内部任务块号）、`cool`（`YYYY-MM-DD`）、`seen`（复现次数）、`reason`（短文本）、`key`（上游块去重哈希）。
 - **解析与剥离**：仅解析 fenced code block 之外的行；`;` 分隔，每段按首个 `=`（`indexOf("=")`）切分，忽略未知键；字面 `;` 转义为 `%3B`，禁含 `-->`；**「收进」正式笔记时整段剥离**（兼容前后 `^block-id`）。
 
 ### 4.3 Tutor 剪贴板 Prompt 模板（Zero-LLM）
@@ -135,13 +136,14 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 - 识别 `src/dream-entries.js` `collectLearningProposals()` 约定的前缀：`术语更正：X = Y`、`验收通过 / 验证通过 / 已实测：...`。
 
 ### 5.2 多源发现与四方隔离矩阵
-开启 `autoLogArchiveDone` 时已完成 AI 块会迁出日记，因此源路径**同时扫描近 N 天日记与 `cfg.doneArchivePath`（默认 `Agent Deck/done/已完成任务.md`）**，按 `cfg.dream?.scope` 默认 `aiOnly: true`（`--all` 可放开），并显式跳过 `Agent Deck/工作日志/`。
+实测显示日记里 `🤖 第N轮` 主要记录派活流水账，真正体现盲区的「XX 是什么 / 改前改后有什么变化 / 我没看懂」多留在原始会话与 `daily-question-digest` 生成的「昨天的问题」块中。因此上游主输入聚焦**用户知识型提问**，不再让普通 `🤖 第N轮` 靠工具词共现触发刷屏；同时需兼容 `daily-question-digest`（每晚 `23:50` 挪走当天单行问句、次日顶部生成 `- 昨天的问题｜[[等待尝试]] · 来自 [[YYYY_MM_DD]]`）。
 
-| 库内路径 / 文件 | Flashcards | Agent Deck | Card Walk | `daily-delta` |
+| 库内 / 本地源 | Flashcards | Agent Deck | Card Walk | `daily-delta` |
 |---|---|---|---|---|
-| `日记/YYYY_MM_DD.md` | 扫描制卡 | 写入 `🤖`，Dream 采样 | 抽正式卡，晋升默认目标 | **主输入源** |
-| `Agent Deck/done/已完成任务.md` | 忽略或按 Scope | 归档完成 AI 块 | 不抽（除非含制卡标记） | **补充主输入源** |
-| `Agent Deck/记忆/*.md` | 不扫描 | Dream 正本 | 不扫描 | **副输入源**（`activeMemories`） |
+| 本地会话 Transcript (`agy`/`claude`/`codex`) | 不扫描 | 生成摘要 | 不扫描 | **主输入源**（`USER_INPUT` 知识型追问 + AI 回答前 400 字；过滤派活/状态伪提问） |
+| `日记/YYYY_MM_DD.md`（正文 + `昨天的问题`） | 扫描制卡 | 写入 `🤖`，Dream 采样 | 抽正式卡，晋升默认目标 | **主输入源**（`昨天的问题` 块、用户手写问句、显式手标） |
+| `Agent Deck/done/已完成任务.md` | 忽略或按 Scope | 归档完成 AI 块 | 不抽（除非含制卡标记） | **仅扫显式手标**（`术语更正`/`验收通过`/`Pin`/`❓`/`✍️`） |
+| `Agent Deck/记忆/*.md` | 不扫描 | Dream 正本 | 不扫描 | **副输入源**（`refuted` `P0` + `activeMemories` `lesson`/`pattern` 保底 3 席） |
 | `Agent Deck/工作日志/` | 不扫描 | 手动汇总 | 不扫描 | **显式跳过** |
 | `Projects/<p>/术语表.md` | 不扫描 | 注入派活上下文 | 不扫描 | 查重 + `reviseGlossary()` |
 | `Card Inbox/*.md` | **`excludedFolders` 排除** | 建议 `delegate.excludedDirs` | **扫入 `pool.inbox` / Tutor** | 写草稿 + 读现存 `key=` 去重 |
@@ -149,24 +151,27 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 
 ### 5.3 两阶段流程与跨进程状态
 - **状态分离**：`daily-delta` 扫描游标存库外 `$XDG_STATE_HOME/daily-delta/watermark.json`（回退 `~/.local/state/daily-delta/watermark.json`，支持 `--state`）；人机共享拒绝集写 `Card Inbox/_dismissed.md`（`- YYYY-MM-DD \`<key>\` [[主题]]`，超 90 天自动修剪）。
-- **第一步（Pure-Node 预筛 + `--dry-run`）**：跳过 `private: true`、脱敏密钥，按三档截取 **Top 25 簇且 `<= 24,000` 字符**输出 `PreFilterPacket`（`P0`：显式前缀/`ad-pin`/`refuted`；`P1`：`❓`/`✍️ 答：`/跨项目/14 天复现 `>= 2`；`P2`：`lesson`/`pattern`）：
+- **第一步（Pure-Node 预筛 + `--dry-run`）**：跳过 `private: true`、脱敏密钥，截断至 **Top 25 条且 `<= 24,000` 字符**，并采用**分桶配额**（`P0` + `P1` 占最多 `25 - dreamQuota` 席，`P2` Dream 保底 `3` 席、独立回溯 `>= 14` 天避免被饿死）：
+  - `P0`：概念提问（`是什么` / `什么意思` / `解释一下`）、困惑追问（`没看懂` / `换个说法`）、`昨天的问题` 块、显式手标（`术语更正` / `验收通过` / `Pin` / `❓`）、`verdict === "refuted"` 记忆。
+  - `P1`：辨析追问（`为什么` / `有什么区别` / `改之前和改之后`）、假设校验（`还有人用吗` / `原以为`）、`✍️ 答：`；显式过滤派活/状态确认伪提问（如 `装好了吗` / `怎么改呢` / `有改动吗`）。
+  - `P2`：活跃 Dream `lesson` / `pattern`。
 
 ```json
 {
-  "generatedAt": "2026-12-07T23:30:00+08:00",
-  "windowDays": 1, "tutorOpenCount": 4, "tutorSoftCap": 7,
+  "generatedAt": "2026-12-08T07:45:00+08:00",
+  "windowDays": 1, "tutorOpenCount": 0, "tutorSoftCap": 7,
   "pendingKeys": ["a1b2c3"],
   "candidates": [{
-    "key": "f8e9d0", "tier": "P0", "reasons": ["Pin", "❓追问", "跨项目"],
-    "projects": ["card-walk", "agent-deck"], "seen14d": 3,
-    "src": "日记/2026_12_07.md#L88", "text": "...",
+    "key": "f8e9d0", "tier": "P0", "source": "transcript:antigravity",
+    "reasons": ["概念提问"], "projects": [], "seen14d": 1,
+    "src": "agy:50ebac7a-...#S273", "query": "原型链",
+    "text": "原型链是什么", "answer": "原型链（Prototype Chain）是 JavaScript 里...",
     "vaultCheck": { "inConcepts": false, "inGlossary": false, "hasCard": false, "orphan": true }
   }]
 }
 ```
 
-- **第二步（LLM 路由约束）**：严格 4 桶分流；命中 `hasCard` 跳过造新卡；**SRS 每日硬上限 3–5 张**（90% 留存率下稳态日刷约为日增 `7N–10N`）；Tutor 队列达 **7 条软上限**先替换旧项；对比表拆成 1–2 个核心差异小卡；写入后跑 `verify.sh`。
-- **已知局限**：日记摘要可能压扁 `/btw` 多轮纠错过程，V1 先靠 `Pin` 与显式追问，V3 按 `sessionId` 回查原始对话。
+- **第二步（LLM 路由约束）**：严格 4 桶分流；命中 `hasCard` 跳过造新卡；**SRS 每日硬上限 1–2 张/天（每周 `<= 10` 张）**（对齐 `reviewGoal = 20` 与 90% 留存率稳态 `7N–10N`）；Tutor 队列达 **7 条软上限**先替换旧项；对比表拆成 1–2 个核心差异小卡；写入后跑 `verify.sh`。
 
 ---
 
@@ -200,7 +205,7 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 
 ## 七、配套 Skill 桥接（个人侧）
 
-1. **`vault-flashcard`**：`place.py` 加 `--draft` 写 `Card Inbox/YYYY-MM-DD.md`；`verify.sh` 改为读取 `[...r.cloze, ...r.card, ...(r.inbox || []).flatMap(x => x.cards || [x])]`；文档补准入/拒收名单、`#ct/*` 在 `#card` 前顺序与每日 3–5 张上限。
+1. **`vault-flashcard`**：`place.py` 加 `--draft` 写 `Card Inbox/YYYY-MM-DD.md`；`verify.sh` 改为读取 `[...r.cloze, ...r.card, ...(r.inbox || []).flatMap(x => x.cards || [x])]`；文档补准入/拒收名单、`#ct/*` 在 `#card` 前顺序与每日 1–2 张（每周 `<= 10` 张）上限。
 2. **`socratic-tutor`**：会话结束或 `save state` 时仅针对答错/降级/卡壳的 1–2 个断点询问是否调 `vault-flashcard --draft`；识别水蛭卡 Prompt（不剧透），追问 2–3 轮后给出改写草稿或删卡建议。
 3. **全局规则写薄**：常驻规则只留 2 行触发入口（`当要求「每日信息增量复盘」时调用 daily-delta；结果写入 Card Inbox，绝不直入正式牌组`）。
 
@@ -210,13 +215,15 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 
 | 阶段 | 目标 | 核心交付 | 晋级信号 |
 |---|---|---|---|
-| **V1a（零改插件）** | 验证上游识别与 4 桶分类准确率 | `Cognitive Delta v1` 契约；`Card Inbox` 目录隔离；`daily-delta` Skill（ESM 导入 Agent Deck）；`vault-flashcard` `--draft` 与 `verify.sh` | 试跑 7 天：噪音可控、日均 `<= 3–5` 张 |
-| **V1b（消费端）** | 跑通候诊室、加权刷卡、Tutor 回炉与退卡 | `card-walk/main.js` 与 `styles.css` 落地 5 模块；`socratic-tutor` 断点桥接 | 用 7–14 天：采纳率（晋升数 vs `_dismissed`）`>= 40%`、无堆积焦虑 |
-| **V2（双向闭环）** | 免复制一键派发 Tutor、唤醒旧卡、跨端水蛭卡 | 探测 `agent-deck.api.delegate` 一键派发（无则退回剪贴板）；活跃概念唤醒已有旧卡；Upstash 快照增补 `leech` | 免手动复制；重复造卡明显下降 |
-| **V3（公开生态）** | 脱离个人库的社区标准工具链 | 通用接入文档与模板；按 `sessionId` 回查 `/btw` 多轮纠错；温和认知体检 | 不装 Agent Deck 也可 5 分钟上手 |
+| **V1a / V1a++（上游）** | 已落地并验证：人脑侧认知提问与 Dream AI 侧记忆（`ai-memory-review`）彻底分离 | `Cognitive Delta v1` 契约；`Card Inbox` 目录隔离；`daily-delta` Skill（三端原始会话追问 + `昨天的问题` + 显式手标 + Dream 3 席保底 + `classifyDreamSide` AI/人脑分侧）；`vault-flashcard` `--draft` 与 `verify.sh` | 试跑 7 天：噪音可控、日均 `<= 1–2` 张（每周 `<= 10` 张） |
+| **V1b（插件侧 V1b-1 + 轻量 V1b-2）** | 已实现并验证：`card-walk` 完整 SRS + 候诊室审批 + 水蛭/Tutor 联动 | `src/card-meta.js`、`src/inbox.js`、`src/sync-panel.js`、`src/triage-view.js` 与 `pool/anki/view/settings/i18n` 升级（`#ct/*` & `cw:` 清洗、`pool.inbox` 隔离、卡型加权、水蛭提示、选择性暂停、稳态估算、待审与 Tutor 队列交互隔离） | `npm run check`（50/50 通过）、`oxlint` 0 报错、`redact.py --check` 通过、实库 E2E 零泄露零报错 |
+| **V2（双向闭环）** | 免复制一键派发 Tutor、唤醒旧卡、跨端水蛭卡 | 探测 `agent-deck.api.delegate` 一键派发（无则退回剪贴板）；活跃概念唤醒已有旧卡；Upstash 快照增补 `leech`；学科休眠（当前仅 4 门学科，暂缓至 V2） | 免手动复制；重复造卡明显下降 |
+| **V3（公开生态）** | 脱离个人库的社区标准工具链 | 通用接入文档与模板；温和认知体检 | 不装 Agent Deck 也可 5 分钟上手 |
 
+- **已知上游限制**：
+  - `agent-deck/src/dream-evidence.js` 的 `projectFromLine()` 先剥时间戳再剥 `🤖`，会漏提 `🤖 04:16-08:08 **[[proj]] ->**`（V1 不改 `agent-deck/src/`，后续修该文件时一并处理）。
 - **第一阶段交付文件（零改 `agent-deck/src/` 与 `flashcards-obsidian/main.js`）**：
-  - V1a：`flashcards-obsidian/data.json`（排除目录）、`skills/vault/daily-delta/{SKILL.md,scripts/prefilter.mjs}`、`skills/vault/vault-flashcard/{SKILL.md,scripts/place.py,scripts/verify.sh}`。
-  - V1b：`card-walk/{src/*.js,styles.css}`（正本修改后 `npm run build:sync` / `./sync.sh` 同步）、`skills/learn/socratic-tutor/SKILL.md`。
+  - V1a / V1a+：`flashcards-obsidian/data.json` & `agent-deck/data.json`（排除目录）、`skills/vault/daily-delta/{SKILL.md,scripts/prefilter.mjs}`、`skills/vault/vault-flashcard/{SKILL.md,scripts/place.py,scripts/verify.sh}`。
+  - V1b-1 / V1b-2：`card-walk/{src/*.js,styles.css}`（正本修改后 `npm run build:sync` / `./sync.sh` 同步）、`skills/learn/socratic-tutor/SKILL.md`。
 - **长期非目标**：Card Walk 永不内置聊天/LLM、永不静默直入 Anki、不自造语法、不回标存量旧卡、不做焦虑评分。
 - **V1b 验证要点**：`obsidian plugin:reload` + `dev:errors` 零报错；`verify.sh` 校验列表/表格/`#ct/* #card` 露题与短中文 `isLang()` 准确性；候诊室跨午夜冷静期、14 天折叠与双文件写失败不删源；`uncard()` 不误解封原已暂停卡；双语、`inboxFolder` 关闭、移动端无 Node 报错与 `redact.py --check`。

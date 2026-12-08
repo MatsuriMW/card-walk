@@ -1,3 +1,5 @@
+import { stripCognitiveMarks } from "./card-meta.js";
+
 export const BLOCK_ID_LINE_RE = /^\s*\^[\w-]+\s*$/;
 export const BLOCK_ID_END_RE = /(?:^|\s+)\^[\w-]+\s*$/;
 export const BLOCK_ID_CAPTURE_RE = /(?:^|\s)\^([\w-]+)\s*$/;
@@ -17,11 +19,11 @@ export const isBlockIdLine = (l) => BLOCK_ID_LINE_RE.test(l);
 export const stripBlockId = (l) => String(l).replace(BLOCK_ID_END_RE, "");
 export const extractBlockId = (l) => String(l).match(BLOCK_ID_CAPTURE_RE)?.[1] || null;
 
-export const cardText = (s) => String(s).replace(CARD_TAG_STRIP_RE, "");
+export const cardText = (s) => stripCognitiveMarks(String(s).replace(CARD_TAG_STRIP_RE, ""));
 
 // 显示用：去掉列表前缀、块 ID、双链语法
 export function plain(s) {
-    return String(s)
+    return stripCognitiveMarks(s)
         .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "")
         .replace(/\s\^[\w-]+\s*$/gm, "")
         .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
@@ -112,8 +114,8 @@ export function stripCardMarks(text, kind) {
         if (k < 0) return null;
         L[k] = L[k].replace(CARD_TAG_STRIP_RE, "");
         // 答案里的 ==高亮== 原来被这张卡包着，去掉 #card 后会被 Flashcards 当成新的挖空卡，一起去掉
-        return unCloze(L.join("\n"));
+        return stripCognitiveMarks(unCloze(L.join("\n")));
     }
     const out = unCloze(text);
-    return out === text ? null : out;
+    return out === text ? null : stripCognitiveMarks(out);
 }

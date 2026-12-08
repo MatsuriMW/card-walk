@@ -1,13 +1,16 @@
-import { ItemView, Keymap, MarkdownRenderer, Menu, Notice, Scope, moment } from "obsidian";
-import { GLIDE_EASE, LIVE_SEL, ONLINE_MS, PHONE_ACTIVE_MS, VIEW, WALK_RANGES } from "./constants.js";
-import { ago, t } from "./i18n.js";
+import { ItemView, Keymap, MarkdownRenderer, Notice, Scope, moment } from "obsidian";
+import { GLIDE_EASE, LIVE_SEL, VIEW, WALK_RANGES } from "./constants.js";
+import { t } from "./i18n.js";
 import { SELF_MARK, cardMd, clozeMask, clozeReveal, ctxMd, listEnds, plain } from "./card-text.js";
+import { parseCardTypes } from "./card-meta.js";
 import { allCards } from "./pool.js";
 import { todayKey } from "./tracker.js";
 import { rng, weightedShuffle } from "./utils.js";
 import { FX, fxVol } from "./fx.js";
 import { collapseCard, glide, openAt, reducedMotion } from "./dom.js";
 import { FocusController } from "./focus.js";
+import { renderSync } from "./sync-panel.js";
+import { renderInboxTab, renderLeechBar, renderPacingSlot, renderTutorTab, renderTypeChips, renderWalkTabs, showWalkCardMenu } from "./triage-view.js";
 
 function createCardState(it, prev, full, hidden, done) {
     return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, it, goal: !!it.again, done };
@@ -29,6 +32,7 @@ export class CardView extends ItemView {
         await this.render(); this.plugin.sync.poll();
     }
     onKey(evt) {
+        if (this.activeMode === "inbox" || this.activeMode === "tutor") return;
         if (this.app.workspace.getActiveViewOfType(CardView) !== this || evt.metaKey || evt.ctrlKey || evt.altKey || evt.isComposing) return;
         if (evt.target instanceof HTMLElement && evt.target.closest("input, textarea, select, [contenteditable='true']")) return;
         const cards = [...this.contentEl.querySelectorAll(LIVE_SEL)], c = this.selected?.isConnected && this.selected.matches(LIVE_SEL) ? this.selected : null;
@@ -59,12 +63,21 @@ export class CardView extends ItemView {
         this.backEls = [];
         this.backBtn = btns.createEl("button", { text: "↶", attr: { "aria-label": t("backTip") } });
         this.backBtn.onclick = () => this.back(); this.backBtn.disabled = !this.history?.length;
-        btns.createEl("button", { text: "◎", cls: "cw-focus-btn", attr: { "aria-label": t("focusTip") } }).onclick = () => (this.focus.focused ? this.focus.exit() : this.focus.enter());
-        btns.createEl("button", { text: "↻", attr: { "aria-label": t("againTip") } }).onclick = () => { this.shift++; this.render(); };
+        this.focusBtn = btns.createEl("button", { text: "◎", cls: "cw-focus-btn", attr: { "aria-label": t("focusTip") } });
+        this.focusBtn.onclick = () => {
+            if (this.focusBtn.disabled) return;
+            if (this.focus.focused) this.focus.exit();
+            else this.focus.enter();
+        };
+        btns.createEl("button", { text: "↻", attr: { "aria-label": t("againTip") } }).onclick = () => {
+            if (this.activeMode === "inbox" || this.activeMode === "tutor") p.poolService.cache = null;
+            else this.shift++;
+            this.render();
+        };
         this.pauseBtn = p.settings.reviewLog ? btns.createEl("button", { cls: "cw-pause-btn" }) : null;
         if (this.pauseBtn) this.pauseBtn.onclick = () => p.tracker.setPaused(!p.tracker.paused);
         this.updatePause();
-        this.syncEl = top.createDiv({ cls: "cw-sync" }); this.renderSync();
+        this.syncEl = top.createDiv({ cls: "cw-sync" }); renderSync(this);
         this.goalEl = top.createDiv({ cls: "cw-goal" }); this.updateGoal();
         await this.renderWalk(el, today, stale);
         if (!stale() && this.focus.focused) { const f = el.querySelector(LIVE_SEL); if (f) this.focus.focusOn(f, null); }
@@ -78,43 +91,7 @@ export class CardView extends ItemView {
         this.pauseBtn.setAttr("aria-label", t(on ? "resumeTip" : "pauseTip"));
     }
 
-    renderSync() {
-        const el = this.syncEl;
-        if (!el?.isConnected) return;
-        const p = this.plugin, v = p.sync.statusView();
-        el.empty(); el.className = `cw-sync is-${v.level}`;
-        const line = el.createDiv({ cls: "cw-sync-line" });
-        line.createSpan({ cls: "cw-dot" });
-        line.createSpan({ cls: "cw-sync-text", text: v.text });
-        if (p.sync.relay.on) line.createSpan({ cls: "cw-sync-caret", text: this.syncOpen ? "▾" : "▸" });
-        if (v.sub) el.createDiv({ cls: "cw-sync-sub", text: v.sub });
-        if (v.hint) el.createDiv({ cls: "cw-sync-hint", text: v.hint });
-        line.onclick = () => { if (!p.sync.relay.on) return; this.syncOpen = !this.syncOpen; if (this.syncOpen) p.sync.poll(); this.renderSync(); };
-        if (this.syncOpen && p.sync.relay.on) this.renderSyncDetail(el.createDiv({ cls: "cw-sync-detail" }));
-    }
-
-    renderSyncDetail(box) {
-        const p = this.plugin, now = Date.now();
-        box.createDiv({ cls: "cw-sync-h", text: t("devices") });
-        for (const [id, d] of Object.entries(p.sync.devices || {}).sort((a, b) => b[1].at - a[1].at)) {
-            const row = box.createDiv({ cls: "cw-dev" + (now - d.at < (d.kind === "mobile" ? PHONE_ACTIVE_MS : ONLINE_MS) ? " is-on" : "") });
-            row.createSpan({ text: (d.kind === "mobile" ? "📱 " : "💻 ") + (d.name || id) + (id === p.local.dev ? t("thisDev") : "") });
-            row.createSpan({ cls: "cw-dev-at", text: ago(d.at) + (d.kind === "desktop" ? ` · ${d.anki ? t("ankiOn") : t("ankiOff")}` : "") });
-        }
-        box.createDiv({ cls: "cw-sync-h", text: t("recent") });
-        const list = p.sync.recentAnswers();
-        if (!list.length) { box.createDiv({ cls: "cw-hint", text: t("none") }); return; }
-        const step = (st, label, done, warn) => st.createSpan({ cls: "cw-stage" + (done ? " is-done" : "") + (warn ? " is-bad" : ""), text: label });
-        for (const x of list.slice(0, 30)) {
-            const row = box.createDiv({ cls: "cw-ans" }), stage = x.state;
-            row.createSpan({ cls: "cw-ans-at", text: moment(x.at).format("HH:mm") });
-            row.createSpan({ cls: `cw-ans-ease is-${x.ease}`, text: t("ease" + x.ease) });
-            row.createSpan({ cls: "cw-ans-dev", text: p.sync.devName(x.dev) });
-            const st = row.createSpan({ cls: "cw-stages" });
-            step(st, t("stSaved"), true); st.createSpan({ cls: "cw-stage-sep", text: "→" }); step(st, t("stUp"), stage !== "local"); st.createSpan({ cls: "cw-stage-sep", text: "→" });
-            step(st, stage === "rejected" ? t("rejectedAs", { e: x.err || "" }) : stage === "applied" ? `${t("stAnki")} · ${x.ivl ? t("ivl", { n: x.ivl }) : t("ivl0")}` : t("stAnki"), stage === "applied", stage === "rejected");
-        }
-    }
+    renderSync() { renderSync(this); }
 
     updateGoal() {
         const g = this.goalEl;
@@ -148,7 +125,7 @@ export class CardView extends ItemView {
     updateLeft() {
         const el = this.leftEl;
         if (!el?.isConnected) return;
-        const k = this.contentEl.querySelectorAll(LIVE_SEL + ":not(.is-prev)").length + (this.walkQueue?.length || 0);
+        const k = this.activeMode === "inbox" || this.activeMode === "tutor" ? 0 : this.contentEl.querySelectorAll(LIVE_SEL + ":not(.is-prev)").length + (this.walkQueue?.length || 0);
         el.setText(k ? t("left", { n: k }) : "");
     }
 
@@ -167,34 +144,46 @@ export class CardView extends ItemView {
     }
 
     async renderWalk(el, today, stale = () => false) {
-        const p = this.plugin, n = p.settings.reviewCount, subs = p.subjects.list(), hasLang = p.poolService.langOn(), want = p.local.walkMode;
-        const mode = want === "main" || (want === "lang" && hasLang) || (want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other"))) ? want : "main";
+        const p = this.plugin, n = p.settings.reviewCount, subs = p.subjects.list(), hasLang = p.poolService.langOn();
+        const inboxOn = !!String(p.settings.inboxFolder || "").trim(), want = p.local.walkMode;
+        const typeRules = parseCardTypes(p.settings.cardTypes);
+        const typeFilter = typeRules.some((r) => r.name === p.local.walkType) ? p.local.walkType : "";
+        const mode = want === "main" || (want === "lang" && hasLang) || ((want === "inbox" || want === "tutor") && inboxOn) || (want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other"))) ? want : "main";
+        this.activeMode = mode;
+        const triage = mode === "inbox" || mode === "tutor";
+        if (triage && this.focus.focused) this.focus.exit();
+        if (this.focusBtn) this.focusBtn.disabled = triage;
+        if (this.backBtn) this.backBtn.disabled = triage || !this.history?.length;
+
         const subj = mode.startsWith("s:") ? mode.slice(2) : null;
         const range = WALK_RANGES.some((r) => r[0] === p.local.walkRange) ? p.local.walkRange : "all";
         const days = WALK_RANGES.find((r) => r[0] === range)[2];
         const since = days ? moment(today, "YYYY-MM-DD").subtract(days - 1, "days").valueOf() : -Infinity;
         const pool = await p.poolService.walk();
         if (stale()) return;
+
+        const todayBiz = p.tracker.businessDay();
+        const s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
+        renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
+        if (mode === "inbox") { renderInboxTab(this, s, pool, todayBiz); return; }
+        if (mode === "tutor") { renderTutorTab(this, s, pool); return; }
+
         const lang = mode === "lang";
         let notes = null;
         if (p.settings.ankiReview) { try { notes = await p.ankiClient.openNotes(); } catch { /* Anki 没开：照常随机 */ } }
         if (stale()) return;
-        const inScope = (it) => !!it.lang === lang && it.at >= since && (!subj || p.subjects.of(it) === subj);
+        const inScope = (it) => !!it.lang === lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang || !typeFilter || it.type === typeFilter);
         const canDraw = (it) => { if (!notes) return true; const nid = p.ankiClient.nidOf(it); return !nid || notes.open.has(nid); };
         const pick = (arr) => arr.filter((it) => inScope(it) && canDraw(it));
         const src = { card: pick(pool.card), cloze: pick(pool.cloze) }, dueN = notes?.due || new Set();
-        const rand = rng(today + "#" + this.shift + "#" + mode + "#" + range), weigh = p.poolService.drawWeigher(notes), shuffle = (arr, r) => weightedShuffle(arr, r, weigh);
+        const rand = rng(today + "#" + this.shift + "#" + mode + "#" + range + "#" + typeFilter), weigh = p.poolService.drawWeigher(notes), shuffle = (arr, r) => weightedShuffle(arr, r, weigh);
         const due = dueN.size ? shuffle([...src.card, ...src.cloze].filter((it) => dueN.has(p.ankiClient.nidOf(it))), rand) : [];
-        const s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
         h.createEl("span", { cls: "cw-hint", text: t("counts", { c: src.card.length, z: src.cloze.length }) + (due.length ? t("dueN", { n: due.length }) : "") });
         this.leftEl = h.createSpan({ cls: "cw-hint cw-left" });
-        const mkTab = (wrap, label, active, fn) => { wrap.createEl("button", { text: label, cls: active ? "is-active" : "" }).onclick = fn; };
-        if (hasLang) {
-            const tabs = title.createSpan({ cls: "cw-tabs" });
-            for (const [m, label] of [["main", t("tabMain")], ["lang", t("tabLang")]]) mkTab(tabs, label, m === mode || (m === "main" && subj), async () => { p.local.walkMode = m; p.saveLocal(); this.render(); });
-        }
         const rtabs = title.createSpan({ cls: "cw-tabs cw-range" });
-        for (const [r, key] of WALK_RANGES) mkTab(rtabs, t(key), r === range, async () => { p.local.walkRange = r; p.saveLocal(); this.render(); });
+        for (const [r, key] of WALK_RANGES) rtabs.createEl("button", { text: t(key), cls: r === range ? "is-active" : "" }).onclick = async () => { p.local.walkRange = r; p.saveLocal(); this.render(); };
+
+        if (!p.mobile && p.settings.ankiReview && !lang) renderPacingSlot(this, s, pool, stale);
         if (subs.length && (mode === "main" || subj)) {
             const row = s.createDiv({ cls: "cw-subjects" }), inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it)), count = {};
             for (const it of inRange) { const k = p.subjects.of(it); count[k] = (count[k] || 0) + 1; }
@@ -206,13 +195,14 @@ export class CardView extends ItemView {
                 b.onclick = async () => { p.local.walkMode = m; p.saveLocal(); this.render(); };
             }
         }
+        if (!lang) renderTypeChips(this, s, { typeRules, typeFilter, pool, since, subj, canDraw });
         const order = [...due], taken = new Set(due);
         const lists = weightedShuffle(Object.keys(src), rand, () => 1).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
         for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) order.push(l[i]);
         if (notes) { const can = (it) => notes.open.has(p.ankiClient.nidOf(it)); order.splice(0, order.length, ...order.filter(can), ...order.filter((it) => !can(it))); }
         if (!order.length) {
             const held = allCards(pool).some(inScope);
-            s.createDiv({ cls: "cw-hint", text: held ? t("emptyDue") : lang ? t("emptyLang") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
+            s.createDiv({ cls: "cw-hint", text: held ? t("emptyDue") : lang ? t("emptyLang") : typeFilter ? t("emptyType") : subj ? t("emptySubj", { s: subj }) : days ? t("emptyRange", { n: days }) : t("emptyAll") });
             return;
         }
         this.walkBox = s;
@@ -276,7 +266,9 @@ export class CardView extends ItemView {
         const p = this.plugin, c = parent.createDiv({ cls: `cw-card cw-walk is-${it.kind}` + (prev ? " is-prev" : "") });
         const jd = p.poolService.journalDate(it.file), where = jd ? jd.format("YYYY-MM-DD") : it.file.basename;
         const subj = !it.lang && p.subjects.list().length ? ` · ${p.subjects.of(it)}` : "";
-        c.createDiv({ cls: "cw-meta" }).createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
+        const metaEl = c.createDiv({ cls: "cw-meta" });
+        metaEl.createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
+        if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
         const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
         body.addEventListener("click", (evt) => {
             const a = evt.target.closest("a.internal-link");
@@ -325,33 +317,39 @@ export class CardView extends ItemView {
             c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt); };
             return c;
         }
+        const doUncard = async () => {
+            const res = await p.poolService.uncard(it);
+            if (!res.ok) { new Notice(t(res.reason)); return; }
+            new Notice(createFragment((f) => { f.appendText(t("uncarded", { f: it.file.basename })); f.createEl("button", { text: t("undo") }).onclick = async () => new Notice(t((await res.undo()) ? "undone" : "cantUndo")); }), 10000);
+            if (p.settings.fxSound) FX.erase(fxVol(p.settings));
+            this.dismissWalk(c);
+        };
         const row = c.createDiv({ cls: "cw-actions" }), anki = p.settings.ankiReview ? c.createDiv({ cls: "cw-anki", text: "…" }) : null;
         const onTarget = () => { if (!st.revealed && it.kind === "cloze" && st.target) paint(); };
-        const reveal = () => { st.revealed = true; paint(); row.empty(); if (p.settings.fxSound) FX.reveal(fxVol(p.settings)); p.tracker.spend(st); p.tracker.tick(st, "look"); if (st.reviewable) this.answerButtons(row, anki, st); };
+        const addPostReveal = () => {
+            if (!st.revealed || st.answered) return;
+            row.querySelector(".cw-uncard-btn")?.remove();
+            const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
+            ub.onclick = (evt) => { evt.stopPropagation(); doUncard(); };
+            renderLeechBar(this, c, st, doUncard);
+        };
+        const reveal = () => { st.revealed = true; paint(); row.empty(); if (p.settings.fxSound) FX.reveal(fxVol(p.settings)); p.tracker.spend(st); p.tracker.tick(st, "look"); if (st.reviewable) this.answerButtons(row, anki, st); addPostReveal(); };
         if (hiddenOf(null) !== full) row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => { evt.stopPropagation(); reveal(); };
-        c.cwState = { st, refill: () => anki && !st.answered && this.fill(it, anki, row, st, onTarget) };
-        if (anki) this.fill(it, anki, row, st, onTarget);
+        else addPostReveal();
+        c.cwState = { st, refill: () => anki && !st.answered && this.fill(it, anki, row, st, onTarget, addPostReveal) };
+        if (anki) this.fill(it, anki, row, st, onTarget, addPostReveal);
         c.addEventListener("mousedown", () => this.select(c));
         c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(this.app, it.file, it.line, evt); };
-        c.addEventListener("contextmenu", (evt) => {
-            evt.preventDefault(); evt.stopPropagation();
-            const menu = new Menu();
-            menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(async () => {
-                const res = await p.poolService.uncard(it);
-                if (!res.ok) { new Notice(t(res.reason)); return; }
-                new Notice(createFragment((f) => { f.appendText(t("uncarded", { f: it.file.basename })); f.createEl("button", { text: t("undo") }).onclick = async () => new Notice(t((await res.undo()) ? "undone" : "cantUndo")); }), 10000);
-                if (p.settings.fxSound) FX.erase(fxVol(p.settings));
-                this.dismissWalk(c);
-            }));
-            menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(this.app, it.file, it.line)));
-            menu.showAtMouseEvent(evt);
-        });
+        c.addEventListener("contextmenu", (evt) => showWalkCardMenu(this, evt, it, doUncard));
         return c;
     }
 
     recheck() { for (const c of this.contentEl.querySelectorAll(LIVE_SEL)) c.cwState?.refill(); }
 
-    fill(it, el, row, st, onTarget) { return this.plugin.mobile ? this.fillSnap(it, el, row, st) : this.fillAnki(it, el, row, st, onTarget); }
+    fill(it, el, row, st, onTarget, onPostReveal) {
+        const done = () => (this.plugin.mobile ? this.fillSnap(it, el, row, st) : this.fillAnki(it, el, row, st, onTarget, onPostReveal));
+        return done().then(() => onPostReveal?.());
+    }
 
     setReviewable(el, row, st, ok) {
         const was = st.reviewable; st.reviewable = ok; el.toggleClass("is-off", !ok);
@@ -361,7 +359,7 @@ export class CardView extends ItemView {
 
     denyStatus(el, row, st, key, vars) { el.setText(t(key, vars)); this.setReviewable(el, row, st, false); }
 
-    async fillAnki(it, el, row, st, onTarget) {
+    async fillAnki(it, el, row, st, onTarget, onPostReveal) {
         const p = this.plugin; el.empty(); el.removeClass("is-off");
         const nid = p.ankiClient.nidOf(it);
         if (!nid) return this.denyStatus(el, row, st, "notInAnki");
@@ -374,7 +372,7 @@ export class CardView extends ItemView {
             cards.forEach((x, i) => (x._due = due[i]));
         } catch {
             el.setText(t("ankiDown"));
-            el.createEl("button", { text: t("retry") }).onclick = (evt) => { evt.stopPropagation(); this.fillAnki(it, el, row, st, onTarget); };
+            el.createEl("button", { text: t("retry") }).onclick = (evt) => { evt.stopPropagation(); this.fill(it, el, row, st, onTarget, onPostReveal); };
             this.setReviewable(el, row, st, false);
             return;
         }
@@ -425,7 +423,7 @@ export class CardView extends ItemView {
                     st.answered = true; st.ease = ease; st.label = label;
                     p.tracker.tick(st, "answer", ease);
                     if (ease === 1 && st.it && !st.it.again && this.walkQueue) { this.walkQueue.splice(Math.min(3, this.walkQueue.length), 0, { ...st.it, again: true }); this.updateLeft(); }
-                    row.empty(); el.removeClass("is-off"); el.addClass("is-done"); el.setText(label);
+                    row.empty(); row.closest(".cw-card")?.querySelector(".cw-leech")?.remove(); el.removeClass("is-off"); el.addClass("is-done"); el.setText(label);
                     const good = ease >= 3;
                     this.combo = good ? (this.combo || 0) + 1 : ease === 1 ? 0 : this.combo || 0;
                     if (p.settings.fxAnim) FX.burst(rect, good);

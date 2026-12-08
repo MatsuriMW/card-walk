@@ -222,3 +222,61 @@ test("AnkiClient.reviewDays caches hits and sets 30s retry backoff on failure", 
     assert.equal(await client.reviewDays(), true);
     assert.deepEqual(client.reviewDaysCache.map, { "2026-12-07": 15 });
 });
+
+test("AnkiClient.suspendNote suspends only previously active cards and undo only unsuspends those", async () => {
+    const calls = [];
+    setRequestUrl(async (opts) => {
+        const body = JSON.parse(opts.body);
+        calls.push(body);
+        if (body.action === "findCards") return { status: 200, json: { error: null, result: [11, 12, 13] } };
+        if (body.action === "cardsInfo") {
+            return { status: 200, json: { error: null, result: [{ cardId: 11, queue: 2 }, { cardId: 12, queue: -1 }, { cardId: 13, queue: 0 }] } };
+        }
+        return { status: 200, json: { error: null, result: null } };
+    });
+
+    const client = new AnkiClient(makePlugin());
+    const res = await client.suspendNote(501);
+    assert.deepEqual(res.suspendedIds, [11, 13]);
+    assert.deepEqual(calls.find((c) => c.action === "suspend").params.cards, [11, 13]);
+
+    await res.undo();
+    assert.deepEqual(calls.find((c) => c.action === "unsuspend").params.cards, [11, 13]);
+
+    const s1 = await client.suspendCard(99);
+    assert.deepEqual(calls.filter((c) => c.action === "suspend").pop().params.cards, [99]);
+    await s1.undo();
+    assert.deepEqual(calls.filter((c) => c.action === "unsuspend").pop().params.cards, [99]);
+});
+
+test("AnkiClient.recentAddedCount caches results and counts distinct vault note IDs", async () => {
+    let findCalls = 0;
+    setRequestUrl(async (opts) => {
+        const body = JSON.parse(opts.body);
+        if (body.action === "findCards") {
+            findCalls++;
+            return { status: 200, json: { error: null, result: [1, 2, 3, 4] } };
+        }
+        if (body.action === "cardsInfo") {
+            return {
+                status: 200,
+                json: {
+                    error: null,
+                    result: [
+                        { cardId: 1, note: 10 },
+                        { cardId: 2, note: 10 },
+                        { cardId: 3, note: 20 },
+                        { cardId: 4, note: 999 },
+                    ],
+                },
+            };
+        }
+        return { status: 200, json: { error: null, result: null } };
+    });
+
+    const client = new AnkiClient(makePlugin());
+    const n = await client.recentAddedCount(new Set([10, 20, 30]));
+    assert.equal(n, 2);
+    assert.equal(await client.recentAddedCount(new Set([10, 20, 30])), 2);
+    assert.equal(findCalls, 1);
+});

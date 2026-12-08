@@ -1,6 +1,7 @@
 import { moment } from "obsidian";
 import { POOL_TTL_MS, RECENT_HALF_LIFE_MS } from "./constants.js";
-import { CARD_TAG_DETECT_RE, CLOZE_DETECT_RE, LIST_PREFIX_RE, cardText, isForeignText, listEnds, plain, stripBlockId, stripCardMarks } from "./card-text.js";
+import { CARD_TAG_DETECT_RE, CLOZE_DETECT_RE, LIST_PREFIX_RE, cardText, extractClozeBlanks, isForeignText, listEnds, plain, stripBlockId, stripCardMarks } from "./card-text.js";
+import { detectCardType, isTutorQueueLine, parseCardTypes, parseCwMeta, stripCognitiveMarks } from "./card-meta.js";
 import { escapeRe, posNum, sleep, split, trimSlashes, withTrailingSlash } from "./utils.js";
 
 export const allCards = (pool) => [...(pool?.card || []), ...(pool?.cloze || [])];
@@ -45,8 +46,11 @@ export class CardPool {
         if (this.cache && Date.now() - this.cache.at < POOL_TTL_MS) return this.cache;
         const p = this.plugin, mc = p.app.metadataCache;
         const ex = this.excludeList(), priv = this.privateRe();
+        const inboxDir = trimSlashes(p.settings.inboxFolder || "");
+        const isInbox = (fp) => !!inboxDir && (fp === inboxDir || fp.startsWith(inboxDir + "/"));
         const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
-        const pool = { card: [], cloze: [], at: Date.now() };
+        const typeRules = parseCardTypes(p.settings.cardTypes);
+        const pool = { card: [], cloze: [], inbox: [], tutor: [], at: Date.now() };
         let langRe = null;
         try {
             langRe = String(p.settings.langPattern).trim() ? new RegExp(p.settings.langPattern) : null;
@@ -57,13 +61,18 @@ export class CardPool {
         let n = 0;
 
         for (const f of p.app.vault.getMarkdownFiles()) {
-            if (isEx(f.path)) continue;
+            const inInbox = isInbox(f.path);
+            if (!inInbox && isEx(f.path)) continue;
+            if (inInbox && f.basename.startsWith("_")) continue;
             if (++n % 50 === 0) await sleep(0);   // 让出界面
             const c = mc.getFileCache(f) || {};
             const items = c.listItems || [];
             const L = (await p.app.vault.cachedRead(f)).split("\n");
-            if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l))) continue;
+            if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l) || (inInbox && isTutorQueueLine(l)))) continue;
             const jd = this.journalDate(f), born = jd ? jd.valueOf() : f.stat.ctime;
+            const dIso = inInbox ? moment(f.basename, "YYYY-MM-DD", true) : null;
+            const draftDateIso = inInbox ? (dIso.isValid() ? f.basename : moment(f.stat.ctime).format("YYYY-MM-DD")) : "";
+            const draftAt = inInbox ? (dIso.isValid() ? dIso.valueOf() : f.stat.ctime) : born;
             const skip = new Set();
             for (const sec of c.sections || []) {
                 if (sec.type === "code" || sec.type === "yaml") {
@@ -121,7 +130,8 @@ export class CardPool {
                 text: stripBlockId(cardText(L[k] || "").replace(LIST_PREFIX_RE, "")).trim(),
             })).filter((x) => x.text);
 
-            const seen = new Set(), taken = [];
+            const seen = new Set(), taken = [], inboxCards = [];
+            const targetBucket = (kind) => (inInbox ? inboxCards : pool[kind]);
             const add = (kind, k) => {
                 const b = blockAt(k);
                 // 和 Flashcards 一样：已经包含在上层卡片 / 挖空里的子项不再单算一张
@@ -130,15 +140,49 @@ export class CardPool {
                 taken.push(b);
                 const text = L.slice(b.s, b.e + 1).join("\n");
                 if (plain(text).length < 6 || (priv && priv.test(text))) return;
+                const ch = chain(b.s);
                 const links = [...new Set(collectBlockLinks(b.s, b.e).map((x) => x.split("/").pop().toLowerCase()))];
-                pool[kind].push({
+                targetBucket(kind).push({
                     kind, file: f, line: b.s, end: b.e, text,
                     lang: isLang(kind, b.s, b.e, text),
-                    ctx: ctxOf(b.s), at: born, links,
+                    ctx: ctxOf(b.s), at: inInbox ? draftAt : born, links,
+                    type: detectCardType(L, ch, typeRules)?.name || null,
                 });
             };
-            L.forEach((line, k) => { if (!skip.has(k) && CARD_TAG_DETECT_RE.test(line)) add("card", k); });
-            L.forEach((line, k) => { if (!skip.has(k) && CLOZE_DETECT_RE.test(line) && !CARD_TAG_DETECT_RE.test(line)) add("cloze", k); });
+            if (inInbox) {
+                L.forEach((line, k) => {
+                    if (skip.has(k) || !isTutorQueueLine(line)) return;
+                    pool.tutor.push({
+                        file: f, line: k, text: line,
+                        summary: plain(stripCognitiveMarks(line.replace(/^\s*-\s+\[\s\]\s+/, ""))),
+                        meta: parseCwMeta(line), at: draftAt,
+                    });
+                });
+            }
+            L.forEach((line, k) => { if (!skip.has(k) && !(inInbox && isTutorQueueLine(line)) && CARD_TAG_DETECT_RE.test(line)) add("card", k); });
+            L.forEach((line, k) => { if (!skip.has(k) && !(inInbox && isTutorQueueLine(line)) && CLOZE_DETECT_RE.test(line) && !CARD_TAG_DETECT_RE.test(line)) add("cloze", k); });
+            if (inInbox && inboxCards.length) {
+                const groups = new Map();
+                for (const card of inboxCards) {
+                    const root = chain(card.line).at(-1);
+                    if (!groups.has(root)) groups.set(root, []);
+                    groups.get(root).push(card);
+                }
+                for (const [rootLine, cards] of groups) {
+                    const o = owner[rootLine];
+                    const baseEnd = typeof o === "number" ? endOf.get(rootLine) : o ? o.e : rootLine;
+                    const rootEnd = Math.max(baseEnd, ...cards.map((g) => g.end));
+                    const rootText = L.slice(rootLine, rootEnd + 1).join("\n");
+                    const blankCount = cards.reduce((sum, g) => sum + (g.kind === "cloze" ? extractClozeBlanks(g.text).length : 0), 0);
+                    const hasLink = collectBlockLinks(rootLine, rootEnd).length > 0 || /\[\[[^\]]+\]\]/.test(stripCognitiveMarks(rootText));
+                    const type = cards.find((g) => g.type)?.type || detectCardType(L, [rootLine], typeRules)?.name || null;
+                    pool.inbox.push({
+                        file: f, line: rootLine, end: rootEnd, text: rootText,
+                        meta: parseCwMeta(rootText), cardCount: cards.length, blankCount,
+                        hasLink, type, cards, at: draftAt, dateIso: draftDateIso,
+                    });
+                }
+            }
         }
         this.cache = pool;
         return pool;
@@ -153,6 +197,7 @@ export class CardPool {
             (1 + (recent - 1) * Math.pow(0.5, Math.max(0, now - it.at) / RECENT_HALF_LIFE_MS))
             * (it.links?.some((x) => hot.has(x)) ? link : 1)
             * posNum(s.subjectBoost?.[p.subjects.of(it)])
+            * (it.type ? posNum(s.typeBoost?.[it.type], 0.1, 1) : 1)
             * (late > 1 ? Math.pow(late, notes?.late.get(p.ankiClient.nidOf(it)) || 0) : 1);
     }
 
@@ -173,10 +218,19 @@ export class CardPool {
         };
         if (!(await swap(it.text, next))) return { ok: false, reason: "changed" };
         this.cache = null;
+        let ankiRes = null;
+        const canSuspend = !this.plugin.mobile && this.plugin.settings.ankiReview && typeof this.plugin.ankiClient?.suspendNote === "function";
+        const nid = canSuspend ? this.plugin.ankiClient.nidOf(it) : null;
+        if (nid) {
+            try { ankiRes = await this.plugin.ankiClient.suspendNote(nid); } catch { /* Anki 未开或不可达：仍保留笔记去卡 */ }
+        }
         return {
             ok: true,
             undo: async () => {
                 if (!(await swap(next, it.text))) return false;
+                if (ankiRes?.undo) {
+                    try { await ankiRes.undo(); } catch { /* Anki 不可达时不影响恢复笔记 */ }
+                }
                 this.cache = null;
                 return true;
             },

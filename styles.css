@@ -207,3 +207,24 @@
 .is-mobile .cw-view .cw-actions button { font-size: .95em; padding: 8px 14px; min-height: 36px; }
 .is-mobile .cw-view .cw-subject { font-size: .85em; padding: 5px 11px; }
 .is-mobile .cw-view .cw-head-btns button { min-width: 36px; min-height: 32px; }
+
+/* 认知增量：卡型徽章、水蛭卡提示、候诊室分流、Tutor 队列 */
+.cw-badge-cap { margin-left: 4px; padding: 0 5px; border-radius: 999px; font-size: .85em; background: color-mix(in srgb, var(--cw-accent) 22%, transparent); color: var(--text-normal); }
+.cw-tabs button.is-active .cw-badge-cap { background: rgba(255, 255, 255, .24); color: inherit; }
+.cw-type-badge { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--cw-accent) 16%, transparent); color: var(--text-muted); font-size: .92em; }
+.cw-muted-tag { padding: 0 5px; border-radius: 6px; background: var(--cw-track); color: var(--cw-muted); font-size: .92em; }
+.cw-pacing-hint { margin: 2px 0 6px; padding: 4px 8px; border-radius: 8px; background: color-mix(in srgb, var(--cw-amber) 12%, transparent); color: var(--cw-amber); font-size: .8em; }
+.cw-uncard-btn { margin-left: auto; opacity: .58; }
+.cw-uncard-btn:hover { opacity: 1; color: var(--cw-red); }
+.cw-leech { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; padding: 5px 8px; border-radius: 8px; background: color-mix(in srgb, var(--cw-amber) 12%, transparent); font-size: .8em; }
+.cw-leech-msg { color: var(--cw-amber); font-weight: 600; }
+.cw-leech-btns { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.cw-leech-btns button { font-size: .92em; padding: 1px 7px; height: auto; background: var(--cw-btn); box-shadow: 0 0 0 1px var(--cw-btn-ring); border-radius: 6px; }
+.cw-triage-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 4px; color: var(--cw-muted); font-size: .8em; }
+.cw-triage-details { margin: 8px 0; }
+.cw-triage-details summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; color: var(--cw-muted); font-size: .85em; padding: 4px 0; }
+.cw-btn-quiet { opacity: .72; }
+.cw-btn-quiet:hover { opacity: 1; }
+.cw-src-link { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-accent); font-size: .78em; cursor: pointer; text-align: left; }
+.cw-src-link:hover { text-decoration: underline; }
+.cw-tutor-row { display: flex; flex-direction: column; gap: 4px; }

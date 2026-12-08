@@ -22,6 +22,9 @@ export const PHONE_ACTIVE_MS = 3 * 60 * 1000;
 export const ONLINE_MS = 150 * 1000;
 export const POOL_TTL_MS = 10 * 60 * 1000;
 export const DUE_TTL_MS = 2 * 60 * 1000;
+export const PACING_TTL_MS = 10 * 60 * 1000;
+export const INBOX_STALE_DAYS = 14;
+export const INBOX_BADGE_CAP = 10;
 export const REVIEW_DAYS_TTL_MS = 5 * 60 * 1000;
 export const SESSION_IDLE_MS = 3 * 60 * 1000;
 export const SESSION_MERGE_MS = 10 * 60 * 1000;
@@ -67,4 +70,10 @@ export const DEFAULTS = {
     autoOpen: false,
     relayUrl: "",
     relayToken: "",
+    cardTypes: "",
+    typeBoost: {},
+    inboxFolder: "",
+    inboxPromoteTarget: "",
+    inboxInsertBefore: "",
+    leechThreshold: 4,
 };
