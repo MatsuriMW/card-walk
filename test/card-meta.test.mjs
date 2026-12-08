@@ -86,3 +86,10 @@ test("isTutorQueueLine, parseSrcRef, date helpers, setCwCool, and formatTutorPro
         "T:纠错|C:-|B:内容|R:触发",
     );
 });
+
+test("card-meta fast paths return plain legacy strings verbatim", () => {
+    const plainLine = "- 普通卡片 #card";
+    assert.deepEqual(parseCwMeta(plainLine), {});
+    assert.equal(stripCwMeta(plainLine), plainLine);
+    assert.equal(stripCtTags(plainLine), plainLine);
+});

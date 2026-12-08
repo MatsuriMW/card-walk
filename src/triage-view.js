@@ -16,6 +16,23 @@ export async function copyTutorPrompt(text) {
     }
 }
 
+export function getTutorDelegator(plugin) {
+    const ad = !plugin.mobile && plugin.app.plugins?.plugins?.["agent-deck"];
+    return typeof ad?.api?.delegate === "function" ? ad.api.delegate : null;
+}
+
+export async function dispatchToTutor(view, item, promptText) {
+    const delegate = getTutorDelegator(view.plugin);
+    if (!delegate) { await copyTutorPrompt(promptText); return; }
+    try {
+        await delegate({ file: item.file, line: item.line, newSession: true, promptSuffix: promptText, explicitVault: true });
+        new Notice(t("tutorDispatched"));
+    } catch (e) {
+        try { await window.navigator?.clipboard?.writeText(promptText); } catch { /* 剪贴板兜底失败不覆盖原错误 */ }
+        new Notice(t("tutorDispatchFallback", { e: e?.message || e }));
+    }
+}
+
 export function buildCardTutorPrompt(it, reason) {
     const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
     const pathLoc = `${it.file.path}#L${it.line + 1}`;
@@ -72,6 +89,12 @@ export function renderLeechBar(view, cardEl, st, onUncard) {
         evt.stopPropagation();
         copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
     };
+    if (getTutorDelegator(p)) {
+        btns.createEl("button", { text: t("dispatchTutor") }).onclick = (evt) => {
+            evt.stopPropagation();
+            dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
+        };
+    }
     if (!p.mobile && st.card?.cardId) {
         btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
             evt.stopPropagation();
@@ -192,14 +215,16 @@ export function renderTutorTab(view, sec, pool) {
         if (it.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: it.meta.reason });
         renderSrcLink(view, row, it);
         const actions = row.createDiv({ cls: "cw-actions" });
-        actions.createEl("button", { text: t("copyTutor") }).onclick = () => {
-            copyTutorPrompt(formatTutorPrompt(t("tutorPrompt"), {
-                typeOrTutor: t("tutorLabel"),
-                contextOrSrc: it.meta?.src || `${it.file.path}#L${it.line + 1}`,
-                text: it.summary,
-                reason: it.meta?.reason || t("tutorLabel"),
-            }));
-        };
+        const prompt = formatTutorPrompt(t("tutorPrompt"), {
+            typeOrTutor: t("tutorLabel"),
+            contextOrSrc: it.meta?.src || `${it.file.path}#L${it.line + 1}`,
+            text: it.summary,
+            reason: it.meta?.reason || t("tutorLabel"),
+        });
+        actions.createEl("button", { text: t("copyTutor") }).onclick = () => copyTutorPrompt(prompt);
+        if (getTutorDelegator(view.plugin)) {
+            actions.createEl("button", { text: t("dispatchTutor") }).onclick = () => dispatchToTutor(view, it, prompt);
+        }
         actions.createEl("button", { text: t("tutorDone") }).onclick = async () => {
             const res = await toggleTutorDone(view.plugin, it);
             if (!res.ok) { new Notice(t(res.reason)); return; }
@@ -257,11 +282,34 @@ export function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since,
     }
 }
 
+export function renderSubjectChips(view, sec, { subs, mode, paused, pool, since, canDraw }) {
+    const p = view.plugin, row = sec.createDiv({ cls: "cw-subjects" });
+    const inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it));
+    const count = {};
+    let activeTotal = 0;
+    for (const it of inRange) {
+        const k = p.subjects.of(it);
+        count[k] = (count[k] || 0) + 1;
+        if (!paused.has(k)) activeTotal++;
+    }
+    const chips = [["main", t("all"), activeTotal, false], ...subs.map((x) => ["s:" + x.name, x.name, count[x.name] || 0, paused.has(x.name)]), ["s:" + t("other"), t("other"), count[t("other")] || 0, paused.has(t("other"))]];
+    for (const [m, label, k, isPaused] of chips) {
+        if (m !== "main" && !k && m !== mode) continue;
+        const b = row.createEl("button", { cls: "cw-subject" + (m === mode ? " is-active" : "") + (isPaused ? " is-paused" : "") });
+        b.createSpan({ text: isPaused ? `⏸ ${label}` : label });
+        b.createSpan({ cls: "cw-subject-n", text: String(k) });
+        b.onclick = async () => { p.local.walkMode = m; p.saveLocal(); view.render(); };
+    }
+}
+
 export function showWalkCardMenu(view, evt, it, onUncard) {
     evt.preventDefault(); evt.stopPropagation();
     const menu = new Menu();
     menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
     menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(() => copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))));
+    if (getTutorDelegator(view.plugin)) {
+        menu.addItem((i) => i.setTitle(t("dispatchTutor")).setIcon("send").onClick(() => dispatchToTutor(view, it, buildCardTutorPrompt(it, t("tutorManual")))));
+    }
     menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(view.app, it.file, it.line)));
     menu.showAtMouseEvent(evt);
 }

@@ -145,10 +145,10 @@ test("E2E Upstash + AnkiConnect round-trip, offline HSETNX queue, deleted reject
     // 2. In-memory mock AnkiConnect server (/api/v1 + v6)
     const ankiAnswered = [];
     const ankiCards = new Map([
-        [101, { cardId: 101, queue: 2, interval: 14, noteId: 10 }],
-        [102, { cardId: 102, queue: 2, interval: 7, noteId: 10 }],
-        [103, { cardId: 103, queue: 2, interval: 21, noteId: 10 }],
-        [104, { cardId: 104, queue: 2, interval: 5, noteId: 10 }],
+        [101, { cardId: 101, queue: 2, interval: 14, noteId: 10, lapses: 0 }],
+        [102, { cardId: 102, queue: 2, interval: 7, noteId: 10, lapses: 5 }],
+        [103, { cardId: 103, queue: 2, interval: 21, noteId: 10, lapses: 1 }],
+        [104, { cardId: 104, queue: 2, interval: 5, noteId: 10, lapses: 0 }],
     ]);
     const deletedCards = new Set([999]);
     let reviewsFor103 = [];
@@ -181,7 +181,7 @@ test("E2E Upstash + AnkiConnect round-trip, offline HSETNX queue, deleted reject
         let result = null;
         if (action === "version") result = 6;
         else if (action === "notesInfo") result = [{ noteId: 10, cards: [101, 102, 103, 104] }];
-        else if (action === "findCards") result = params.query.startsWith("is:due") ? [101, 102] : [];
+        else if (action === "findCards") result = params.query.startsWith("is:due") ? [101, 102] : params.query.startsWith("prop:lapses>=") ? [102] : [];
         else if (action === "findNotes") result = params.query.includes("prop:due<=-1") ? [10] : [];
         else if (action === "cardsInfo") result = (params.cards || []).map((cid) => ankiCards.get(cid) || null).filter(Boolean);
         else if (action === "getNumCardsReviewedByDay") result = [[todayKey(), 4]];
@@ -233,7 +233,15 @@ test("E2E Upstash + AnkiConnect round-trip, offline HSETNX queue, deleted reject
     await mobile.sync.poll();
     assert.equal(counts.getSnap, 1);
     assert.deepEqual(mobile.sync.snap.due, new Set([101, 102]));
+    assert.deepEqual(mobile.sync.snap.lapses, { "102": 5 });
     assert.equal(mobile.sync.statusView().level, "ok");
+
+    // Legacy snapshot without lapses defaults cleanly
+    const savedSnap = mobile.sync.snap, savedSnapV = mobile.sync.snapV;
+    mobile.sync.setSnap({ due: [], new: [], learn: [] }, "legacy");
+    assert.deepEqual(mobile.sync.snap.lapses, {});
+    mobile.sync.snap = savedSnap;
+    mobile.sync.snapV = savedSnapV;
 
     await mobile.sync.poll();
     assert.equal(counts.getSnap, 1);

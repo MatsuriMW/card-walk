@@ -77,8 +77,10 @@ export function detectCardType(lines, chainLines, rules) {
 }
 
 export function parseCwMeta(text) {
+    const s = String(text ?? "");
+    if (!s.includes("<!--")) return {};
     const meta = {};
-    const nonFenced = splitFenceSegments(text).filter((s) => !s.fenced).map((s) => s.lines.join("\n")).join("\n");
+    const nonFenced = splitFenceSegments(s).filter((x) => !x.fenced).map((x) => x.lines.join("\n")).join("\n");
     for (const m of nonFenced.matchAll(CW_COMMENT_FIND_RE)) {
         for (const part of m[1].split(";")) {
             const eq = part.indexOf("=");
@@ -94,11 +96,13 @@ export function parseCwMeta(text) {
 const tidyStrippedLines = (s) => s.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
 
 export function stripCwMeta(text) {
-    return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, "")));
+    const s = String(text ?? "");
+    return s.includes("<!--") ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, ""))) : s;
 }
 
 export function stripCtTags(text) {
-    return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, "")));
+    const s = String(text ?? "");
+    return /#ct\//i.test(s) ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, ""))) : s;
 }
 
 export function stripCognitiveMarks(text) {

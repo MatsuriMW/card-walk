@@ -107,7 +107,8 @@ var DEFAULTS = {
   inboxFolder: "",
   inboxPromoteTarget: "",
   inboxInsertBefore: "",
-  leechThreshold: 4
+  leechThreshold: 4,
+  pausedSubjects: []
 };
 
 // src/i18n.js
@@ -167,8 +168,11 @@ var STR = {
     openSrc: "打开原文",
     leechMsg: "已忘 {n} 次",
     copyTutor: "复制给 Tutor",
+    dispatchTutor: "派发 Tutor",
     suspendOne: "先暂停",
     suspendedOne: "已暂停这张卡 ",
+    tutorDispatched: "已派发到 Agent Deck",
+    tutorDispatchFallback: "派发失败，已改复制到剪贴板：{e}",
     tutorCopied: "已复制给 socratic-tutor",
     tutorCopyFail: "复制失败：{e}",
     tutorManual: "手动触发复核",
@@ -299,6 +303,7 @@ var STR = {
     sDueD: "到期的卡总排在最前，这一项只决定它们之间的先后：逾期超过 1 / 7 / 30 天，每多一档权重再乘一次这个数；1 = 不偏向",
     sSubjB: "按学科调权重",
     sSubjBD: "这门的卡被抽到的权重乘几；1 = 不偏向。几项权重相乘",
+    sSubjPauseTip: "休眠该学科（在「全部」抽卡队列中暂不出现，仍可点芯片单独看）",
     sBoost: "这些双链的卡更容易抽到",
     sBoostD: "卡片本身或上层母块链到这些页（逗号分隔，不分大小写），权重乘下面的倍数",
     sBoostN: "上面这些双链的倍数",
@@ -419,8 +424,11 @@ var STR = {
     openSrc: "Open source note",
     leechMsg: "{n} lapses",
     copyTutor: "Copy for Tutor",
+    dispatchTutor: "Send to Tutor",
     suspendOne: "Suspend card",
     suspendedOne: "Suspended this card ",
+    tutorDispatched: "Dispatched to Agent Deck",
+    tutorDispatchFallback: "Dispatch failed, copied to clipboard instead: {e}",
     tutorCopied: "Copied for socratic-tutor",
     tutorCopyFail: "Copy failed: {e}",
     tutorManual: "Manual review check",
@@ -551,6 +559,7 @@ var STR = {
     sDueD: "Due cards always come first; this only sets their order. Each step overdue (more than 1 / 7 / 30 days) multiplies the weight by this number; 1 = no preference",
     sSubjB: "Weight by subject",
     sSubjBD: "Multiply how likely this subject's cards are to be drawn; 1 = no preference. All weights multiply together",
+    sSubjPauseTip: "Pause subject (skip in All deck while keeping its chip browsable)",
     sBoost: "Favor cards linking to",
     sBoostD: "Cards whose block or parent blocks link to these pages (comma separated, case-insensitive) get the multiplier below",
     sBoostN: "Multiplier for those links",
@@ -706,8 +715,10 @@ function detectCardType(lines, chainLines, rules) {
   return null;
 }
 function parseCwMeta(text) {
+  const s = String(text ?? "");
+  if (!s.includes("<!--")) return {};
   const meta = {};
-  const nonFenced = splitFenceSegments(text).filter((s) => !s.fenced).map((s) => s.lines.join("\n")).join("\n");
+  const nonFenced = splitFenceSegments(s).filter((x) => !x.fenced).map((x) => x.lines.join("\n")).join("\n");
   for (const m of nonFenced.matchAll(CW_COMMENT_FIND_RE)) {
     for (const part of m[1].split(";")) {
       const eq = part.indexOf("=");
@@ -721,10 +732,12 @@ function parseCwMeta(text) {
 }
 var tidyStrippedLines = (s) => s.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
 function stripCwMeta(text) {
-  return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, "")));
+  const s = String(text ?? "");
+  return s.includes("<!--") ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, ""))) : s;
 }
 function stripCtTags(text) {
-  return mapNonFenced(text, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, "")));
+  const s = String(text ?? "");
+  return /#ct\//i.test(s) ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, ""))) : s;
 }
 function stripCognitiveMarks(text) {
   return stripCtTags(stripCwMeta(text));
@@ -943,6 +956,7 @@ var AnkiClient = class {
     this.reviewDaysLoading = false;
     this.pacingCache = null;
     this.pacingLoading = false;
+    this._nidCache = /* @__PURE__ */ new WeakMap();
     this.syncTimer = null;
   }
   invalidateDue() {
@@ -1040,25 +1054,33 @@ var AnkiClient = class {
   }
   // 块对应的 Anki 笔记：Flashcards 把「块 id → nid」记在笔记属性 flashcards 里；块 id 在块首行末尾，或紧跟在块后面单独一行（^q-xxxx）
   nidOf(it) {
-    const c = this.plugin.app.metadataCache.getFileCache(it.file) || {};
-    const fc = c.frontmatter?.flashcards;
-    if (!fc || typeof fc !== "object") return null;
-    const end = it.end ?? it.line;
-    const cand = [];
-    it.text.split("\n").forEach((l, i) => {
-      const id = extractBlockId(l);
-      if (id) cand.push({ id, line: it.line + i });
-    });
-    for (const [id, b] of Object.entries(c.blocks || {})) {
-      if (b.position.start.line >= it.line && b.position.start.line <= end + 1) cand.push({ id, line: b.position.start.line });
+    const c = this.plugin.app.metadataCache.getFileCache(it.file) || null;
+    const hit = this._nidCache.get(it);
+    if (hit && hit.c === c) return hit.nid;
+    const fc = c?.frontmatter?.flashcards;
+    let nid = null;
+    if (fc && typeof fc === "object") {
+      const end = it.end ?? it.line;
+      const cand = [];
+      it.text.split("\n").forEach((l, i) => {
+        const id = extractBlockId(l);
+        if (id) cand.push({ id, line: it.line + i });
+      });
+      for (const [id, b] of Object.entries(c.blocks || {})) {
+        if (b.position.start.line >= it.line && b.position.start.line <= end + 1) cand.push({ id, line: b.position.start.line });
+      }
+      const rank = (x) => x.line === it.line ? 0 : x.line === end + 1 ? 1 : 2;
+      cand.sort((a, b) => rank(a) - rank(b) || a.line - b.line);
+      for (const x of cand) {
+        const e = fc[x.id] || fc[x.id.toLowerCase()];
+        if (e?.nid) {
+          nid = Number(e.nid);
+          break;
+        }
+      }
     }
-    const rank = (x) => x.line === it.line ? 0 : x.line === end + 1 ? 1 : 2;
-    cand.sort((a, b) => rank(a) - rank(b) || a.line - b.line);
-    for (const x of cand) {
-      const e = fc[x.id] || fc[x.id.toLowerCase()];
-      if (e?.nid) return Number(e.nid);
-    }
-    return null;
+    this._nidCache.set(it, { c, nid });
+    return nid;
   }
   // 逾期分档：到期超过 1 / 7 / 30 天的笔记记 1 / 2 / 3 档（AnkiConnect 不直接给逾期天数）
   async lateNotes() {
@@ -1204,6 +1226,7 @@ var SubjectIndex = class {
   constructor(plugin) {
     this.plugin = plugin;
     this._subsText = null;
+    this._subsSig = "";
     this._subs = [];
     this._subjMap = null;
     this._cache = /* @__PURE__ */ new WeakMap();
@@ -1212,9 +1235,14 @@ var SubjectIndex = class {
     const raw = this.plugin.settings.subjects;
     if (this._subsText !== raw) {
       this._subsText = raw;
+      this._subsSig = fnv(raw);
       this._subs = parseSubjects(raw);
     }
     return this._subs;
+  }
+  sig() {
+    this.list();
+    return this._subsSig;
   }
   ruleSubject(it) {
     for (const x of this.list()) {
@@ -1228,7 +1256,7 @@ var SubjectIndex = class {
   }
   of(it) {
     const p = this.plugin;
-    const sig = fnv(p.settings.subjects);
+    const sig = this.sig();
     const snap = p.sync.snap;
     const hit = this._cache.get(it);
     if (hit && hit.sig === sig && hit.snap === snap) return hit.val;
@@ -1300,7 +1328,7 @@ var SubjectIndex = class {
     if (p.mobile || !this.list().length) return;
     const sb = p.app.plugins.plugins[SB_ID] || Object.values(p.app.plugins.plugins).find((x) => typeof x?.embedCached === "function");
     if (typeof sb?.embedCached !== "function") return;
-    const sig = fnv(p.settings.subjects);
+    const sig = this.sig();
     let saved = p.lsGet("subj");
     if (!saved || saved.sig !== sig) saved = { sig, map: {} };
     const items = (await p.poolService.allKnowledge()).filter((it) => !it.lang);
@@ -1342,6 +1370,7 @@ var SubjectIndex = class {
 
 // src/pool.js
 var import_obsidian2 = require("obsidian");
+var nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
 var allCards = (pool) => [...pool?.card || [], ...pool?.cloze || []];
 var CardPool = class {
   constructor(plugin) {
@@ -1394,16 +1423,20 @@ var CardPool = class {
     const langExcept = new Set(split(p.settings.langExcept));
     const langName = (n2) => !!langRe && langRe.test(n2) && !langExcept.has(n2);
     const knowledge = split(p.settings.knowledgeFolders).map(withTrailingSlash);
-    let n = 0;
+    let n = 0, lastYield = nowMs();
     for (const f of p.app.vault.getMarkdownFiles()) {
       const inInbox = isInbox(f.path);
       if (!inInbox && isEx(f.path)) continue;
       if (inInbox && f.basename.startsWith("_")) continue;
-      if (++n % 50 === 0) await sleep(0);
+      if (++n % 64 === 0 && nowMs() - lastYield >= 16) {
+        await sleep(0);
+        lastYield = nowMs();
+      }
+      const raw = await p.app.vault.cachedRead(f);
+      if (!CARD_TAG_DETECT_RE.test(raw) && !CLOZE_DETECT_RE.test(raw) && !(inInbox && /#ct\/tutor(?![\w-])/i.test(raw))) continue;
+      const L = raw.split("\n");
       const c = mc.getFileCache(f) || {};
       const items = c.listItems || [];
-      const L = (await p.app.vault.cachedRead(f)).split("\n");
-      if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l) || inInbox && isTutorQueueLine(l))) continue;
       const jd = this.journalDate(f), born = jd ? jd.valueOf() : f.stat.ctime;
       const dIso = inInbox ? (0, import_obsidian2.moment)(f.basename, "YYYY-MM-DD", true) : null;
       const draftDateIso = inInbox ? dIso.isValid() ? f.basename : (0, import_obsidian2.moment)(f.stat.ctime).format("YYYY-MM-DD") : "";
@@ -1944,7 +1977,7 @@ var SyncManager = class {
     return Object.values(this.ans).find((x) => (x.state === "queued" || x.state === "applying") && cids.includes(x.cid)) || null;
   }
   setSnap(raw, v) {
-    this.snap = { ...raw, due: new Set(raw.due || []), new: new Set(raw.new || []), learn: new Set(raw.learn || []), notes: raw.notes || {}, subj: raw.subj || {} };
+    this.snap = { ...raw, due: new Set(raw.due || []), new: new Set(raw.new || []), learn: new Set(raw.learn || []), notes: raw.notes || {}, subj: raw.subj || {}, lapses: raw.lapses || {} };
     this.snapV = v;
     this.plugin.ankiClient.invalidateReviewDays();
   }
@@ -2055,7 +2088,18 @@ var SyncManager = class {
     const own = (a) => a.filter((c) => mineCids.has(c)).sort((x, y) => x - y);
     const subj = p.lsGet("subj") || {};
     const late = Object.fromEntries([...await p.ankiClient.lateNotes()].filter(([nid]) => notes[nid]));
-    return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), late, byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
+    const lt = Math.max(0, Number(p.settings.leechThreshold) || 0), lapses = {};
+    if (lt > 0) {
+      try {
+        const leechCids = own(await p.ankiClient.anki("findCards", { query: `prop:lapses>=${lt} ${ANKI_LIVE}` }));
+        for (let i = 0; i < leechCids.length; i += 200) {
+          const info = await p.ankiClient.anki("cardsInfo", { cards: leechCids.slice(i, i + 200) });
+          for (const c of info || []) if (c?.lapses >= lt) lapses[String(c.cardId)] = Number(c.lapses);
+        }
+      } catch {
+      }
+    }
+    return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), late, lapses, byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
   }
   statusView() {
     const p = this.plugin, s = this.syncState || {}, now = Date.now();
@@ -2956,6 +3000,27 @@ async function copyTutorPrompt(text) {
     new import_obsidian8.Notice(t("tutorCopyFail", { e: e?.message || e }));
   }
 }
+function getTutorDelegator(plugin) {
+  const ad = !plugin.mobile && plugin.app.plugins?.plugins?.["agent-deck"];
+  return typeof ad?.api?.delegate === "function" ? ad.api.delegate : null;
+}
+async function dispatchToTutor(view, item, promptText) {
+  const delegate = getTutorDelegator(view.plugin);
+  if (!delegate) {
+    await copyTutorPrompt(promptText);
+    return;
+  }
+  try {
+    await delegate({ file: item.file, line: item.line, newSession: true, promptSuffix: promptText, explicitVault: true });
+    new import_obsidian8.Notice(t("tutorDispatched"));
+  } catch (e) {
+    try {
+      await window.navigator?.clipboard?.writeText(promptText);
+    } catch {
+    }
+    new import_obsidian8.Notice(t("tutorDispatchFallback", { e: e?.message || e }));
+  }
+}
 function buildCardTutorPrompt(it, reason) {
   const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
   const pathLoc = `${it.file.path}#L${it.line + 1}`;
@@ -3015,6 +3080,12 @@ function renderLeechBar(view, cardEl, st, onUncard) {
     evt.stopPropagation();
     copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
   };
+  if (getTutorDelegator(p)) {
+    btns.createEl("button", { text: t("dispatchTutor") }).onclick = (evt) => {
+      evt.stopPropagation();
+      dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
+    };
+  }
   if (!p.mobile && st.card?.cardId) {
     btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
       evt.stopPropagation();
@@ -3180,14 +3251,16 @@ function renderTutorTab(view, sec, pool) {
     if (it.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: it.meta.reason });
     renderSrcLink(view, row, it);
     const actions = row.createDiv({ cls: "cw-actions" });
-    actions.createEl("button", { text: t("copyTutor") }).onclick = () => {
-      copyTutorPrompt(formatTutorPrompt(t("tutorPrompt"), {
-        typeOrTutor: t("tutorLabel"),
-        contextOrSrc: it.meta?.src || `${it.file.path}#L${it.line + 1}`,
-        text: it.summary,
-        reason: it.meta?.reason || t("tutorLabel")
-      }));
-    };
+    const prompt = formatTutorPrompt(t("tutorPrompt"), {
+      typeOrTutor: t("tutorLabel"),
+      contextOrSrc: it.meta?.src || `${it.file.path}#L${it.line + 1}`,
+      text: it.summary,
+      reason: it.meta?.reason || t("tutorLabel")
+    });
+    actions.createEl("button", { text: t("copyTutor") }).onclick = () => copyTutorPrompt(prompt);
+    if (getTutorDelegator(view.plugin)) {
+      actions.createEl("button", { text: t("dispatchTutor") }).onclick = () => dispatchToTutor(view, it, prompt);
+    }
     actions.createEl("button", { text: t("tutorDone") }).onclick = async () => {
       const res = await toggleTutorDone(view.plugin, it);
       if (!res.ok) {
@@ -3257,12 +3330,38 @@ function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since, subj, 
     if (k || typeFilter === r.name) add(r.name, r.name, k);
   }
 }
+function renderSubjectChips(view, sec, { subs, mode, paused, pool, since, canDraw }) {
+  const p = view.plugin, row = sec.createDiv({ cls: "cw-subjects" });
+  const inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it));
+  const count = {};
+  let activeTotal = 0;
+  for (const it of inRange) {
+    const k = p.subjects.of(it);
+    count[k] = (count[k] || 0) + 1;
+    if (!paused.has(k)) activeTotal++;
+  }
+  const chips = [["main", t("all"), activeTotal, false], ...subs.map((x) => ["s:" + x.name, x.name, count[x.name] || 0, paused.has(x.name)]), ["s:" + t("other"), t("other"), count[t("other")] || 0, paused.has(t("other"))]];
+  for (const [m, label, k, isPaused] of chips) {
+    if (m !== "main" && !k && m !== mode) continue;
+    const b = row.createEl("button", { cls: "cw-subject" + (m === mode ? " is-active" : "") + (isPaused ? " is-paused" : "") });
+    b.createSpan({ text: isPaused ? `⏸ ${label}` : label });
+    b.createSpan({ cls: "cw-subject-n", text: String(k) });
+    b.onclick = async () => {
+      p.local.walkMode = m;
+      p.saveLocal();
+      view.render();
+    };
+  }
+}
 function showWalkCardMenu(view, evt, it, onUncard) {
   evt.preventDefault();
   evt.stopPropagation();
   const menu = new import_obsidian8.Menu();
   menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
   menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(() => copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))));
+  if (getTutorDelegator(view.plugin)) {
+    menu.addItem((i) => i.setTitle(t("dispatchTutor")).setIcon("send").onClick(() => dispatchToTutor(view, it, buildCardTutorPrompt(it, t("tutorManual")))));
+  }
   menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(view.app, it.file, it.line)));
   menu.showAtMouseEvent(evt);
 }
@@ -3462,6 +3561,7 @@ var CardView = class _CardView extends import_obsidian9.ItemView {
       return;
     }
     const lang2 = mode === "lang";
+    const paused = new Set(Array.isArray(p.settings.pausedSubjects) ? p.settings.pausedSubjects : []);
     let notes = null;
     if (p.settings.ankiReview) {
       try {
@@ -3470,7 +3570,7 @@ var CardView = class _CardView extends import_obsidian9.ItemView {
       }
     }
     if (stale()) return;
-    const inScope = (it) => !!it.lang === lang2 && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang2 || !typeFilter || it.type === typeFilter);
+    const inScope = (it) => !!it.lang === lang2 && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang2 || subj || !paused.has(p.subjects.of(it))) && (lang2 || !typeFilter || it.type === typeFilter);
     const canDraw = (it) => {
       if (!notes) return true;
       const nid = p.ankiClient.nidOf(it);
@@ -3489,25 +3589,7 @@ var CardView = class _CardView extends import_obsidian9.ItemView {
       this.render();
     };
     if (!p.mobile && p.settings.ankiReview && !lang2) renderPacingSlot(this, s, pool, stale);
-    if (subs.length && (mode === "main" || subj)) {
-      const row = s.createDiv({ cls: "cw-subjects" }), inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it)), count = {};
-      for (const it of inRange) {
-        const k = p.subjects.of(it);
-        count[k] = (count[k] || 0) + 1;
-      }
-      const chips = [["main", t("all"), inRange.length], ...subs.map((x) => ["s:" + x.name, x.name, count[x.name] || 0]), ["s:" + t("other"), t("other"), count[t("other")] || 0]];
-      for (const [m, label, k] of chips) {
-        if (m !== "main" && !k && m !== mode) continue;
-        const b = row.createEl("button", { cls: "cw-subject" + (m === mode ? " is-active" : "") });
-        b.createSpan({ text: label });
-        b.createSpan({ cls: "cw-subject-n", text: String(k) });
-        b.onclick = async () => {
-          p.local.walkMode = m;
-          p.saveLocal();
-          this.render();
-        };
-      }
-    }
+    if (subs.length && (mode === "main" || subj)) renderSubjectChips(this, s, { subs, mode, paused, pool, since, canDraw });
     if (!lang2) renderTypeChips(this, s, { typeRules, typeFilter, pool, since, subj, canDraw });
     const order = [...due], taken = new Set(due);
     const lists = weightedShuffle(Object.keys(src), rand, () => 1).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
@@ -3793,7 +3875,8 @@ var CardView = class _CardView extends import_obsidian9.ItemView {
     const cids = snap.notes[String(nid)];
     if (!cids?.length) return this.denyStatus(el, row, st, "noAnkiCard");
     const due = cids.find((c) => snap.due.has(c)), nw = cids.find((c) => snap.new.has(c)), lr = cids.find((c) => snap.learn.has(c));
-    st.card = { cardId: due || nw || lr || cids[0] };
+    const cid = due || nw || lr || cids[0];
+    st.card = { cardId: cid, lapses: Number(snap.lapses?.[String(cid)] || 0) };
     const by = !st.it?.again && p.sync.answeredSince(cids), ok = !by && (!!(due || nw) || !!st.it?.again && !!lr);
     el.setText(by ? by === p.local.dev ? t("answeredHere") : t("answeredOn", { dev: p.sync.devName(by) }) : st.reviewable && !ok ? t("changedElsewhere") : due ? t("dueToday") : nw ? t("isNew") : lr ? t("learning") : t("notDue"));
     this.setReviewable(el, row, st, ok);
@@ -3961,6 +4044,7 @@ var CWSettings = class extends import_obsidian10.PluginSettingTab {
       subjBox.empty();
       const subs = p.subjects.list();
       if (!subs.length) return;
+      const paused = new Set(Array.isArray(s.pausedSubjects) ? s.pausedSubjects : []);
       new import_obsidian10.Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
       for (const name of [...subs.map((x) => x.name), t("other")]) {
         new import_obsidian10.Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
@@ -3969,6 +4053,11 @@ var CWSettings = class extends import_obsidian10.PluginSettingTab {
             (s.subjectBoost || (s.subjectBoost = {}))[name] = n;
             await save();
           }
+        })).addToggle((tg) => tg.setTooltip(t("sSubjPauseTip")).setValue(paused.has(name)).onChange(async (on) => {
+          if (on) paused.add(name);
+          else paused.delete(name);
+          s.pausedSubjects = [...paused];
+          await save();
         }));
       }
     };

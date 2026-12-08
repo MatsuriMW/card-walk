@@ -228,3 +228,4 @@
 .cw-src-link { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--text-accent); font-size: .78em; cursor: pointer; text-align: left; }
 .cw-src-link:hover { text-decoration: underline; }
 .cw-tutor-row { display: flex; flex-direction: column; gap: 4px; }
+.cw-subject.is-paused { opacity: .55; }

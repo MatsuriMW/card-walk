@@ -10,7 +10,7 @@ import { FX, fxVol } from "./fx.js";
 import { collapseCard, glide, openAt, reducedMotion } from "./dom.js";
 import { FocusController } from "./focus.js";
 import { renderSync } from "./sync-panel.js";
-import { renderInboxTab, renderLeechBar, renderPacingSlot, renderTutorTab, renderTypeChips, renderWalkTabs, showWalkCardMenu } from "./triage-view.js";
+import { renderInboxTab, renderLeechBar, renderPacingSlot, renderSubjectChips, renderTutorTab, renderTypeChips, renderWalkTabs, showWalkCardMenu } from "./triage-view.js";
 
 function createCardState(it, prev, full, hidden, done) {
     return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, it, goal: !!it.again, done };
@@ -169,10 +169,11 @@ export class CardView extends ItemView {
         if (mode === "tutor") { renderTutorTab(this, s, pool); return; }
 
         const lang = mode === "lang";
+        const paused = new Set(Array.isArray(p.settings.pausedSubjects) ? p.settings.pausedSubjects : []);
         let notes = null;
         if (p.settings.ankiReview) { try { notes = await p.ankiClient.openNotes(); } catch { /* Anki 没开：照常随机 */ } }
         if (stale()) return;
-        const inScope = (it) => !!it.lang === lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang || !typeFilter || it.type === typeFilter);
+        const inScope = (it) => !!it.lang === lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && (lang || subj || !paused.has(p.subjects.of(it))) && (lang || !typeFilter || it.type === typeFilter);
         const canDraw = (it) => { if (!notes) return true; const nid = p.ankiClient.nidOf(it); return !nid || notes.open.has(nid); };
         const pick = (arr) => arr.filter((it) => inScope(it) && canDraw(it));
         const src = { card: pick(pool.card), cloze: pick(pool.cloze) }, dueN = notes?.due || new Set();
@@ -184,17 +185,7 @@ export class CardView extends ItemView {
         for (const [r, key] of WALK_RANGES) rtabs.createEl("button", { text: t(key), cls: r === range ? "is-active" : "" }).onclick = async () => { p.local.walkRange = r; p.saveLocal(); this.render(); };
 
         if (!p.mobile && p.settings.ankiReview && !lang) renderPacingSlot(this, s, pool, stale);
-        if (subs.length && (mode === "main" || subj)) {
-            const row = s.createDiv({ cls: "cw-subjects" }), inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it)), count = {};
-            for (const it of inRange) { const k = p.subjects.of(it); count[k] = (count[k] || 0) + 1; }
-            const chips = [["main", t("all"), inRange.length], ...subs.map((x) => ["s:" + x.name, x.name, count[x.name] || 0]), ["s:" + t("other"), t("other"), count[t("other")] || 0]];
-            for (const [m, label, k] of chips) {
-                if (m !== "main" && !k && m !== mode) continue;
-                const b = row.createEl("button", { cls: "cw-subject" + (m === mode ? " is-active" : "") });
-                b.createSpan({ text: label }); b.createSpan({ cls: "cw-subject-n", text: String(k) });
-                b.onclick = async () => { p.local.walkMode = m; p.saveLocal(); this.render(); };
-            }
-        }
+        if (subs.length && (mode === "main" || subj)) renderSubjectChips(this, s, { subs, mode, paused, pool, since, canDraw });
         if (!lang) renderTypeChips(this, s, { typeRules, typeFilter, pool, since, subj, canDraw });
         const order = [...due], taken = new Set(due);
         const lists = weightedShuffle(Object.keys(src), rand, () => 1).map((k) => shuffle(src[k], rand).filter((x) => !taken.has(x)));
@@ -395,7 +386,8 @@ export class CardView extends ItemView {
         const cids = snap.notes[String(nid)];
         if (!cids?.length) return this.denyStatus(el, row, st, "noAnkiCard");
         const due = cids.find((c) => snap.due.has(c)), nw = cids.find((c) => snap.new.has(c)), lr = cids.find((c) => snap.learn.has(c));
-        st.card = { cardId: due || nw || lr || cids[0] };
+        const cid = due || nw || lr || cids[0];
+        st.card = { cardId: cid, lapses: Number(snap.lapses?.[String(cid)] || 0) };
         const by = !st.it?.again && p.sync.answeredSince(cids), ok = !by && (!!(due || nw) || (!!st.it?.again && !!lr));
         el.setText(by ? (by === p.local.dev ? t("answeredHere") : t("answeredOn", { dev: p.sync.devName(by) })) : st.reviewable && !ok ? t("changedElsewhere") : due ? t("dueToday") : nw ? t("isNew") : lr ? t("learning") : t("notDue"));
         this.setReviewable(el, row, st, ok);

@@ -280,3 +280,24 @@ test("AnkiClient.recentAddedCount caches results and counts distinct vault note 
     assert.equal(await client.recentAddedCount(new Set([10, 20, 30])), 2);
     assert.equal(findCalls, 1);
 });
+
+test("AnkiClient.nidOf WeakMap cache hits on unchanged cache ref and invalidates on new cache ref", () => {
+    let cacheGets = 0;
+    const file = { path: "notes/cache.md" };
+    let curCache = { frontmatter: { flashcards: { "q-1": { nid: 777 } } } };
+    const p = makePlugin({
+        app: {
+            metadataCache: {
+                getFileCache: () => { cacheGets++; return curCache; },
+            },
+        },
+    });
+    const client = new AnkiClient(p);
+    const item = { file, line: 0, end: 0, text: "- q ^q-1" };
+    assert.equal(client.nidOf(item), 777);
+    assert.equal(client.nidOf(item), 777);
+    assert.equal(cacheGets, 2);
+
+    curCache = { frontmatter: { flashcards: { "q-1": { nid: 888 } } } };
+    assert.equal(client.nidOf(item), 888);
+});

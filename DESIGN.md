@@ -24,7 +24,7 @@ Obsidian 侧栏刷卡与温和认知维护台，按社区公开插件标准设�
 | 键（前缀 `cw:`） | 类型 | 写入方 | 用途 |
 |---|---|---|---|
 | `cw:hb` | hash (`devId -> JSON`) | 各端 | 设备心跳（`{ name, kind, at, anki }`） |
-| `cw:snap` / `cw:snapv` | string | 电脑端 | Anki 到期/新卡/学习中/每日复习快照及版本号 |
+| `cw:snap` / `cw:snapv` | string | 电脑端 | Anki 到期/新卡/学习中/水蛭 `lapses`/每日复习快照及版本号 |
 | `cw:ans` | hash (`ansId -> JSON`) | 手机建 / 电脑改 | 作答状态队列 `{ cid, ease, at, dev, state, ivl, err, doneAt }` |
 | `cw:goal` | hash (`devId -> JSON`) | 各端 | 各设备每日刷卡计数 |
 
@@ -37,9 +37,9 @@ Obsidian 侧栏刷卡与温和认知维护台，按社区公开插件标准设�
 - **电脑端**：按手机心跳活跃度自适应 5s / 30s / 60s 轮询（Web Worker 驱动防止后台定时节流）；Anki 变更 2 秒后触发快照增量检查，另每 10 分钟对账，版本号一致时不重复下载。
 - **顶部状态条**：三态圆点（绿正常 / 黄排队或离线 / 红异常）+ 展开可见设备在线情况与每条作答三步胶囊（**已记 → 中转 → Anki**）。
 
-## 认知增量工作流（V1a++ & V1b 已落地）
+## 认知增量工作流（V1a++ & V1b & V2 核心已落地）
 
 - **目录与标签契约**：`inboxFolder`（默认空，关闭该功能）与主卡池/Anki/快照彻底隔离，跳过 `_*.md`；支持 4 类 `#ct/*` 标签（问答卡中置于 `#card` 之前）及单行 `<!-- cw:src=...;cool=...;seen=...;reason=...;key=... -->` 元数据，收进正式笔记时整段剥离（保留前后 `^block-id`）。
 - **候诊室「待审」与 `Tutor` 队列**：展示顶格块摘要与原出处跳转（库内块号优先、会话 ID 复制剪贴板），提供「收进 / 放过 / 转 Tutor / 延后 1 天」与 14 天折叠「放凉了」，双文件校验且不静默新建缺失日记；两页签均禁用聚焦与刷卡快捷键，不计入当日目标与计时。
-- **温和退场与水蛭回炉**：揭开后提供 `uncard()`（仅对原未暂停卡片调 Anki `suspend`，撤销仅恢复该批 ID）；`cardsInfo.lapses >= leechThreshold` 时提示「复制给 Tutor / 先暂停单卡 / 不再制卡」；桌面端每 10 分钟采样 `added:14` 与本库交集估算稳态排满趋势。
-- **后续演进（V2 / V3）**：探测 `agent-deck.api.delegate` 免复制派发 Tutor、活跃概念唤醒旧卡、学科休眠开关与公开社区模板。
+- **温和退场、水蛭回炉与学科休眠**：揭开后提供 `uncard()`（仅对原未暂停卡片调 Anki `suspend`，撤销仅恢复该批 ID）；`cardsInfo.lapses >= leechThreshold`（含手机端 via `cw:snap.lapses`）提示「复制给 Tutor / 派发 Tutor（探测 `agent-deck.api.delegate`，失败退回剪贴板）/ 先暂停单卡 / 不再制卡」；`pausedSubjects` 跳过「全部」队列但保留芯片可单独查看；桌面端每 10 分钟采样 `added:14` 估算稳态趋势。
+- **后续演进（V3）**：脱离个人库的公开社区模板与温和认知体检。

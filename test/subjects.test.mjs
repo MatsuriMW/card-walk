@@ -140,3 +140,13 @@ test("SubjectIndex.suggest ranks top uncovered candidates, skips journal and del
     assert.ok(out.includes("History：| History"));
     assert.equal(out.some((l) => l.includes("bad:link") || l.includes("2026-12-07")), false);
 });
+
+test("SubjectIndex.sig caches hash and updates when settings.subjects changes", () => {
+    const p = makePlugin();
+    const idx = new SubjectIndex(p);
+    const sig1 = idx.sig();
+    assert.equal(sig1, fnv(p.settings.subjects));
+    p.settings.subjects += "\nPerf：Cache";
+    assert.notEqual(idx.sig(), sig1);
+    assert.equal(idx.sig(), fnv(p.settings.subjects));
+});

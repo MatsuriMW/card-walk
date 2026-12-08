@@ -4,6 +4,7 @@ import { CARD_TAG_DETECT_RE, CLOZE_DETECT_RE, LIST_PREFIX_RE, cardText, extractC
 import { detectCardType, isTutorQueueLine, parseCardTypes, parseCwMeta, stripCognitiveMarks } from "./card-meta.js";
 import { escapeRe, posNum, sleep, split, trimSlashes, withTrailingSlash } from "./utils.js";
 
+const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 export const allCards = (pool) => [...(pool?.card || []), ...(pool?.cloze || [])];
 
 export class CardPool {
@@ -58,17 +59,18 @@ export class CardPool {
         const langExcept = new Set(split(p.settings.langExcept));
         const langName = (n) => !!langRe && langRe.test(n) && !langExcept.has(n);
         const knowledge = split(p.settings.knowledgeFolders).map(withTrailingSlash);
-        let n = 0;
+        let n = 0, lastYield = nowMs();
 
         for (const f of p.app.vault.getMarkdownFiles()) {
             const inInbox = isInbox(f.path);
             if (!inInbox && isEx(f.path)) continue;
             if (inInbox && f.basename.startsWith("_")) continue;
-            if (++n % 50 === 0) await sleep(0);   // 让出界面
+            if (++n % 64 === 0 && nowMs() - lastYield >= 16) { await sleep(0); lastYield = nowMs(); }   // 让出界面
+            const raw = await p.app.vault.cachedRead(f);
+            if (!CARD_TAG_DETECT_RE.test(raw) && !CLOZE_DETECT_RE.test(raw) && !(inInbox && /#ct\/tutor(?![\w-])/i.test(raw))) continue;
+            const L = raw.split("\n");
             const c = mc.getFileCache(f) || {};
             const items = c.listItems || [];
-            const L = (await p.app.vault.cachedRead(f)).split("\n");
-            if (!L.some((l) => CARD_TAG_DETECT_RE.test(l) || CLOZE_DETECT_RE.test(l) || (inInbox && isTutorQueueLine(l)))) continue;
             const jd = this.journalDate(f), born = jd ? jd.valueOf() : f.stat.ctime;
             const dIso = inInbox ? moment(f.basename, "YYYY-MM-DD", true) : null;
             const draftDateIso = inInbox ? (dIso.isValid() ? f.basename : moment(f.stat.ctime).format("YYYY-MM-DD")) : "";

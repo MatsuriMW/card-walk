@@ -194,7 +194,7 @@ export class SyncManager {
     }
 
     setSnap(raw, v) {
-        this.snap = { ...raw, due: new Set(raw.due || []), new: new Set(raw.new || []), learn: new Set(raw.learn || []), notes: raw.notes || {}, subj: raw.subj || {} };
+        this.snap = { ...raw, due: new Set(raw.due || []), new: new Set(raw.new || []), learn: new Set(raw.learn || []), notes: raw.notes || {}, subj: raw.subj || {}, lapses: raw.lapses || {} };
         this.snapV = v;
         this.plugin.ankiClient.invalidateReviewDays();
     }
@@ -299,7 +299,17 @@ export class SyncManager {
         const own = (a) => a.filter((c) => mineCids.has(c)).sort((x, y) => x - y);
         const subj = p.lsGet("subj") || {};
         const late = Object.fromEntries([...await p.ankiClient.lateNotes()].filter(([nid]) => notes[nid]));
-        return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), late, byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
+        const lt = Math.max(0, Number(p.settings.leechThreshold) || 0), lapses = {};
+        if (lt > 0) {
+            try {
+                const leechCids = own(await p.ankiClient.anki("findCards", { query: `prop:lapses>=${lt} ${ANKI_LIVE}` }));
+                for (let i = 0; i < leechCids.length; i += 200) {
+                    const info = await p.ankiClient.anki("cardsInfo", { cards: leechCids.slice(i, i + 200) });
+                    for (const c of info || []) if (c?.lapses >= lt) lapses[String(c.cardId)] = Number(c.lapses);
+                }
+            } catch { /* 老版或查询失败不影响快照 */ }
+        }
+        return { v: 1, notes, due: own(due), new: own(nw), learn: own(learn), late, lapses, byDay, subj: subj.map || {}, subjSig: subj.sig || "" };
     }
 
     statusView() {

@@ -21,6 +21,7 @@ export class SubjectIndex {
     constructor(plugin) {
         this.plugin = plugin;
         this._subsText = null;
+        this._subsSig = "";
         this._subs = [];
         this._subjMap = null;
         this._cache = new WeakMap();
@@ -30,9 +31,15 @@ export class SubjectIndex {
         const raw = this.plugin.settings.subjects;
         if (this._subsText !== raw) {
             this._subsText = raw;
+            this._subsSig = fnv(raw);
             this._subs = parseSubjects(raw);
         }
         return this._subs;
+    }
+
+    sig() {
+        this.list();
+        return this._subsSig;
     }
 
     ruleSubject(it) {
@@ -49,7 +56,7 @@ export class SubjectIndex {
 
     of(it) {
         const p = this.plugin;
-        const sig = fnv(p.settings.subjects);
+        const sig = this.sig();
         const snap = p.sync.snap;
         const hit = this._cache.get(it);
         if (hit && hit.sig === sig && hit.snap === snap) return hit.val;
@@ -124,7 +131,7 @@ export class SubjectIndex {
         if (p.mobile || !this.list().length) return;
         const sb = p.app.plugins.plugins[SB_ID] || Object.values(p.app.plugins.plugins).find((x) => typeof x?.embedCached === "function");
         if (typeof sb?.embedCached !== "function") return;
-        const sig = fnv(p.settings.subjects);
+        const sig = this.sig();
         let saved = p.lsGet("subj");
         if (!saved || saved.sig !== sig) saved = { sig, map: {} };
         const items = (await p.poolService.allKnowledge()).filter((it) => !it.lang);

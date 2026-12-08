@@ -76,4 +76,5 @@ export const DEFAULTS = {
     inboxPromoteTarget: "",
     inboxInsertBefore: "",
     leechThreshold: 4,
+    pausedSubjects: [],
 };

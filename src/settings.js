@@ -75,12 +75,20 @@ export class CWSettings extends PluginSettingTab {
             subjBox.empty();
             const subs = p.subjects.list();
             if (!subs.length) return;
+            const paused = new Set(Array.isArray(s.pausedSubjects) ? s.pausedSubjects : []);
             new Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
             for (const name of [...subs.map((x) => x.name), t("other")]) {
-                new Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
-                    const n = parseFloat(v);
-                    if (n >= 1) { (s.subjectBoost ||= {})[name] = n; await save(); }
-                }));
+                new Setting(subjBox).setName(name)
+                    .addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
+                        const n = parseFloat(v);
+                        if (n >= 1) { (s.subjectBoost ||= {})[name] = n; await save(); }
+                    }))
+                    .addToggle((tg) => tg.setTooltip(t("sSubjPauseTip")).setValue(paused.has(name)).onChange(async (on) => {
+                        if (on) paused.add(name);
+                        else paused.delete(name);
+                        s.pausedSubjects = [...paused];
+                        await save();
+                    }));
             }
         };
         fillSubjBoost();

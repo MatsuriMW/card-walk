@@ -13,6 +13,7 @@ export class AnkiClient {
         this.reviewDaysLoading = false;
         this.pacingCache = null;
         this.pacingLoading = false;
+        this._nidCache = new WeakMap();
         this.syncTimer = null;
     }
 
@@ -112,25 +113,30 @@ export class AnkiClient {
 
     // 块对应的 Anki 笔记：Flashcards 把「块 id → nid」记在笔记属性 flashcards 里；块 id 在块首行末尾，或紧跟在块后面单独一行（^q-xxxx）
     nidOf(it) {
-        const c = this.plugin.app.metadataCache.getFileCache(it.file) || {};
-        const fc = c.frontmatter?.flashcards;
-        if (!fc || typeof fc !== "object") return null;
-        const end = it.end ?? it.line;
-        const cand = [];
-        it.text.split("\n").forEach((l, i) => {
-            const id = extractBlockId(l);
-            if (id) cand.push({ id, line: it.line + i });
-        });
-        for (const [id, b] of Object.entries(c.blocks || {})) {
-            if (b.position.start.line >= it.line && b.position.start.line <= end + 1) cand.push({ id, line: b.position.start.line });
+        const c = this.plugin.app.metadataCache.getFileCache(it.file) || null;
+        const hit = this._nidCache.get(it);
+        if (hit && hit.c === c) return hit.nid;
+        const fc = c?.frontmatter?.flashcards;
+        let nid = null;
+        if (fc && typeof fc === "object") {
+            const end = it.end ?? it.line;
+            const cand = [];
+            it.text.split("\n").forEach((l, i) => {
+                const id = extractBlockId(l);
+                if (id) cand.push({ id, line: it.line + i });
+            });
+            for (const [id, b] of Object.entries(c.blocks || {})) {
+                if (b.position.start.line >= it.line && b.position.start.line <= end + 1) cand.push({ id, line: b.position.start.line });
+            }
+            const rank = (x) => (x.line === it.line ? 0 : x.line === end + 1 ? 1 : 2);
+            cand.sort((a, b) => rank(a) - rank(b) || a.line - b.line);
+            for (const x of cand) {
+                const e = fc[x.id] || fc[x.id.toLowerCase()];
+                if (e?.nid) { nid = Number(e.nid); break; }
+            }
         }
-        const rank = (x) => (x.line === it.line ? 0 : x.line === end + 1 ? 1 : 2);
-        cand.sort((a, b) => rank(a) - rank(b) || a.line - b.line);
-        for (const x of cand) {
-            const e = fc[x.id] || fc[x.id.toLowerCase()];
-            if (e?.nid) return Number(e.nid);
-        }
-        return null;
+        this._nidCache.set(it, { c, nid });
+        return nid;
     }
 
     // 逾期分档：到期超过 1 / 7 / 30 天的笔记记 1 / 2 / 3 档（AnkiConnect 不直接给逾期天数）
