@@ -163,14 +163,23 @@ test("LocalScheduler.importFromAnki maps Anki stability/difficulty/due and skips
     assert.equal(sched.state.byDay["2026-12-08"], 12);
 });
 
-test("SchedulerRouter toggles seamlessly between anki and local modes", () => {
-    const p = makePlugin({ settings: { ...DEFAULTS, schedulerMode: "anki" } });
+test("DEFAULTS uses local FSRS mode and unprompted ankiPrompt by default", () => {
+    assert.equal(DEFAULTS.schedulerMode, "local");
+    assert.equal(DEFAULTS.ankiPrompt, "");
+});
+
+test("SchedulerRouter defaults to local and toggles cleanly to anki mode", () => {
+    const p = makePlugin({ settings: { ...DEFAULTS, schedulerMode: undefined } });
     const router = new SchedulerRouter(p);
-    assert.equal(router.isLocal(), false);
-    assert.equal(router.active(), router.anki);
-    p.settings.schedulerMode = "local";
     assert.equal(router.isLocal(), true);
     assert.equal(router.active(), router.local);
+    p.settings.schedulerMode = "";
+    assert.equal(router.isLocal(), true);
+    p.settings.schedulerMode = "local";
+    assert.equal(router.isLocal(), true);
+    p.settings.schedulerMode = "anki";
+    assert.equal(router.isLocal(), false);
+    assert.equal(router.active(), router.anki);
 });
 
 test("LocalScheduler auto-buries un-suspended siblings only when fsrsBurySiblings is enabled", async () => {

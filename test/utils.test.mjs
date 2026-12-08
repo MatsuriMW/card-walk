@@ -13,6 +13,7 @@ import {
     trimSlash,
     trimSlashes,
     weightedShuffle,
+    withTimeout,
     withTrailingSlash,
 } from "../src/utils.js";
 import { parseSubjects } from "../src/subjects.js";
@@ -70,4 +71,13 @@ test("i18n interpolation and relative time buckets", () => {
     assert.equal(lang(), "en");
     assert.equal(t("goal", { done: 3, goal: 20 }), "Today 3 / 20");
     assert.equal(ago(Date.now() - 2 * 3600_000), "2 h ago");
+});
+
+test("withTimeout resolves cleanly and rejects with custom message on timeout", async () => {
+    const fast = await withTimeout(Promise.resolve("ok"), 10000, "too slow");
+    assert.equal(fast, "ok");
+    await assert.rejects(
+        withTimeout(new Promise(() => {}), 15, "custom timeout"),
+        /custom timeout/,
+    );
 });

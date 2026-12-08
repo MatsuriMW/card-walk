@@ -68,6 +68,7 @@ export class SyncManager {
     }
 
     loopTick() {
+        if (this.plugin.scheduler?.isLocal()) return;
         if (!this.relay.on || this.polling) return;
         const since = Date.now() - (this.lastPollAt || 0);
         if (this.plugin.mobile) {
@@ -88,6 +89,7 @@ export class SyncManager {
     }
 
     async poll(loud) {
+        if (this.plugin.scheduler?.isLocal()) return;
         const p = this.plugin;
         if (!this.relay.on) { this.syncState = { off: true }; this.refreshUI(); return; }
         if (this.polling) return;
@@ -255,6 +257,7 @@ export class SyncManager {
     }
 
     snapSoon() {
+        if (this.plugin.scheduler?.isLocal()) return;
         if (this.plugin.mobile || !this.relay.on) return;
         clearTimeout(this.snapTimer);
         this.snapTimer = setTimeout(() => {

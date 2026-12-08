@@ -39,8 +39,17 @@ export const MINE_TTL_MS = 3 * 864e5;
 export const RECENT_HALF_LIFE_MS = 90 * 864e5;
 export const SNAP_SOON_MS = 2000;
 export const ANKI_TIMEOUT_MS = 4000;
+export const ANKI_PROBE_TIMEOUT_MS = 1200;
 export const ANKI_SYNC_TIMEOUT_MS = 120 * 1000;
 export const RELAY_TIMEOUT_MS = 12000;
+export const TUTOR_TIMEOUT_MS = 45000;
+export const GOAL_FX_SUPPRESS_MS = 1500;
+export const VETERAN_MIN_DAYS = 90;
+export const BURN_MIN_DAYS = 180;
+export const DAY_PLAY_DAYS = 7;
+export const LEECH_IDS_CAP = 100;
+export const REST_PASS_EVERY = 5;
+export const REST_PASS_MAX = 2;
 
 export const GLIDE_MS = 260;
 export const GLIDE_EASE = "cubic-bezier(.2,.8,.2,1)";
@@ -70,7 +79,7 @@ export const DEFAULTS = {
     reviewLogTemplate: "",
     fxSound: true,
     fxAnim: true,
-    fxVolume: 55,
+    fxVolume: 40,
     autoOpen: false,
     relayUrl: "",
     relayToken: "",
@@ -81,7 +90,8 @@ export const DEFAULTS = {
     inboxInsertBefore: "",
     leechThreshold: 4,
     pausedSubjects: [],
-    schedulerMode: "anki",
+    schedulerMode: "local",
+    ankiPrompt: "",
     fsrsRetention: 0.9,
     fsrsMaxInterval: 36500,
     fsrsLearnSteps: "1m, 10m",
@@ -91,4 +101,17 @@ export const DEFAULTS = {
     fsrsEasyDays: "",
     fsrsBurySiblings: false,
     fsrsFuzz: true,
+    gamifyEnabled: true,
+    fxPack: "marimba",
+    simpleRating: false,
+    gamifyRestPass: true,
+    swipeGesture: "off",
+    gamepadEnabled: false,
+    interludeFolder: "",
+    interludeEvery: 10,
+    tutorEngine: "auto",
+    tutorProvider: "openai",
+    tutorBaseUrl: "",
+    tutorModel: "",
+    tutorApiKey: "",
 };

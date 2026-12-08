@@ -1,7 +1,12 @@
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const withTimeout = (promise, ms, msg = "timeout") =>
-    Promise.race([promise, sleep(ms).then(() => { throw new Error(msg); })]);
+export const withTimeout = (promise, ms, msg = "timeout") => {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(msg)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
 
 // 不依赖 Node 的短哈希（FNV-1a），手机和电脑算出来一样
 export function fnv(str) {

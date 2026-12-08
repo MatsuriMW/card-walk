@@ -85,6 +85,7 @@ export default [
             "src/card-meta.js",
             "src/card-text.js",
             "src/fsrs.js",
+            "src/gamify.js",
             "src/i18n.js",
             "src/subjects.js",
         ],

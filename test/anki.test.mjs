@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AnkiClient } from "../src/anki.js";
+import { AnkiClient, hasAnkiVaultHint, shouldProbeAnki } from "../src/anki.js";
 import { DEFAULTS, DUE_TTL_MS, REVIEW_DAYS_TTL_MS } from "../src/constants.js";
 import { initI18n, t } from "../src/i18n.js";
 import { setRequestUrl } from "./helpers/obsidian-stub.mjs";
@@ -300,4 +300,41 @@ test("AnkiClient.nidOf WeakMap cache hits on unchanged cache ref and invalidates
 
     curCache = { frontmatter: { flashcards: { "q-1": { nid: 888 } } } };
     assert.equal(client.nidOf(item), 888);
+});
+
+test("shouldProbeAnki only triggers on desktop in non-anki mode when unprompted", () => {
+    assert.equal(shouldProbeAnki({ mobile: false, schedulerMode: "local", ankiPrompt: "" }), true);
+    assert.equal(shouldProbeAnki({ mobile: false, schedulerMode: undefined, ankiPrompt: "" }), true);
+    assert.equal(shouldProbeAnki({ mobile: true, schedulerMode: "local", ankiPrompt: "" }), false);
+    assert.equal(shouldProbeAnki({ mobile: false, schedulerMode: "anki", ankiPrompt: "" }), false);
+    assert.equal(shouldProbeAnki({ mobile: false, schedulerMode: "local", ankiPrompt: "dismissed" }), false);
+    assert.equal(shouldProbeAnki({ mobile: false, schedulerMode: "local", ankiPrompt: "accepted" }), false);
+});
+
+test("hasAnkiVaultHint detects Anki plugins, flashcards frontmatter, or legacy relayUrl", () => {
+    assert.equal(hasAnkiVaultHint({ manifests: {}, files: [], getCache: () => null, relayUrl: "" }), false);
+    assert.equal(hasAnkiVaultHint({ manifests: { "flashcards-obsidian": {} } }), true);
+    assert.equal(hasAnkiVaultHint({ manifests: { "obsidian-to-anki": {} } }), true);
+    assert.equal(hasAnkiVaultHint({ relayUrl: "https://example.upstash.io" }), true);
+    assert.equal(hasAnkiVaultHint({
+        files: [{ path: "a.md" }, { path: "b.md" }],
+        getCache: (f) => (f.path === "b.md" ? { frontmatter: { flashcards: { "q-1": { nid: 1 } } } } : null),
+    }), true);
+});
+
+test("AnkiClient.probeVersion detects live AnkiConnect and fails closed cleanly", async () => {
+    setRequestUrl(async (opts) => {
+        const body = JSON.parse(opts.body);
+        assert.equal(body.action, "version");
+        return { status: 200, json: { error: null, result: 6 } };
+    });
+    assert.equal(await new AnkiClient(makePlugin()).probeVersion(), true);
+
+    setRequestUrl(async () => ({ status: 200, json: { error: "bad", result: null } }));
+    assert.equal(await new AnkiClient(makePlugin()).probeVersion(), false);
+
+    setRequestUrl(async () => { throw new Error("ECONNREFUSED"); });
+    assert.equal(await new AnkiClient(makePlugin()).probeVersion(), false);
+
+    assert.equal(await new AnkiClient(makePlugin({ mobile: true })).probeVersion(), false);
 });

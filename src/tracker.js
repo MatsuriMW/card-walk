@@ -27,13 +27,13 @@ export class ReviewTracker {
         return n;
     }
 
-    goalDone() { return this.dayCount(todayKey()); }
+    goalDone(ts = Date.now()) { return this.dayCount(this.businessDay(ts)); }
 
-    goalTick() {
-        const p = this.plugin, day = todayKey(), goal = this.goalTarget(), before = this.goalDone();
+    goalTick(ts = Date.now()) {
+        const p = this.plugin, day = this.businessDay(ts), goal = this.goalTarget(), before = this.goalDone(ts);
         const h = (p.local.goalHist ||= {});
         h[day] = (h[day] || 0) + 1;
-        const cut = moment().subtract(60, "days").format("YYYY-MM-DD");
+        const cut = this.businessMoment(ts).subtract(60, "days").format("YYYY-MM-DD");
         for (const d of Object.keys(h)) if (d < cut) delete h[d];
         p.saveLocal();
         const views = p.views();
@@ -118,11 +118,19 @@ export class ReviewTracker {
                 x.again ? t("logAgain", { n: x.again }) : "",
                 x.look ? t("logLook", { n: x.look }) : "",
             ].filter(Boolean);
+            const dp = this.plugin.settings.gamifyEnabled ? this.plugin.local?.dayPlay?.[this.businessDay(x.start)] : null;
+            const recapParts = dp ? [
+                dp.rescued ? t("recapRescued", { n: dp.rescued }) : "",
+                dp.milestones ? t("recapMilestones", { n: dp.milestones }) : "",
+                dp.burned ? t("recapBurned", { n: dp.burned }) : "",
+                dp.leechIds?.length ? t("recapLeeches", { n: dp.leechIds.length }) : "",
+            ].filter(Boolean) : [];
             return "- " + tpl
                 .replace(/\{start\}/g, hm(x.end - mins * 60 * 1000))
                 .replace(/\{end\}/g, hm(x.end))
                 .replace(/\{n\}/g, String(x.answer + x.look))
-                .replace(/\{detail\}/g, parts.join(" · "));
+                .replace(/\{detail\}/g, parts.join(" · "))
+                .replace(/\{recap\}/g, recapParts.join(" · "));
         };
         const tot = merge ? {
             start: last.start, end: s.end,

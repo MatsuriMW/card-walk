@@ -1,10 +1,27 @@
 import { Keymap, MarkdownRenderer, Notice } from "obsidian";
+import { BURN_MIN_DAYS, GOAL_FX_SUPPRESS_MS } from "./constants.js";
 import { SELF_MARK, cardMd, clozeMask, clozeReveal, ctxMd, listEnds, plain } from "./card-text.js";
 import { openAt } from "./dom.js";
 import { FX, fxVol } from "./fx.js";
+import {
+    canBurnCard,
+    crossedStage,
+    flowPitchStep,
+    normalizeFxPack,
+    pickAnswerFx,
+    recordDayAnswer,
+    recordDayCount,
+    recordSessionAnswer,
+    recordSessionBurn,
+} from "./gamify.js";
+import { applyCardFrames, flashCardSweep, stageLabel, tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
+import { clearInterlude, maybeShowInterlude } from "./interlude.js";
+import { attachFocusSwipe } from "./swipe.js";
 import { renderLeechBar, showWalkCardMenu } from "./triage-view.js";
-import { undoNotice } from "./ui-shared.js";
+import { openCardTutor } from "./tutor-chat.js";
+import { resolveTutorEngine } from "./tutor-llm.js";
+import { getTutorDelegator, undoNotice } from "./ui-shared.js";
 
 function createCardState(it, prev, full, hidden, done) {
     return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, reverse: false, it, goal: !!it.again, done };
@@ -35,7 +52,11 @@ export function renderWalkCard(view, parent, it, depth) {
         }
         return clozeMask(md, target);
     };
-    const st = createCardState(it, prev, full, hiddenOf(null, false), () => view.dismissWalk(c));
+    const st = createCardState(it, prev, full, hiddenOf(null, false), (opts) => view.dismissWalk(c, opts));
+    const lateOf = () => view.lastLate?.get(p.scheduler.noteKey(it)) || 0;
+    const leechLimit = () => Math.max(0, Number(p.settings.leechThreshold) || 0);
+    const refreshFrames = () => applyCardFrames(c, st, lateOf(), p.isPlayMode(), leechLimit(), p.isPlayMode() ? p.scheduler.ghostOf(st.card) : null);
+
     const paint = async () => {
         const seq = (st.paintSeq = (st.paintSeq || 0) + 1), m = st.revealed ? full : hiddenOf(st.target ?? null, st.reverse), x = st.level != null && it.ctx[st.level];
         let out = m;
@@ -61,39 +82,119 @@ export function renderWalkCard(view, parent, it, depth) {
         it.ctx.slice(0, st.level ?? it.ctx.length).forEach((x, i) => {
             if (i) bc.createSpan({ cls: "cw-crumb-sep", text: " › " });
             const tx = plain(x.text), a = bc.createSpan({ cls: "cw-crumb", text: tx.length > 40 ? tx.slice(0, 39) + "…" : tx, attr: { "aria-label": (tx.length > 40 ? tx + "\n" : "") + t("crumbTip") } });
-            a.onclick = (evt) => { evt.stopPropagation(); if (Keymap.isModEvent(evt)) openAt(view.app, it.file, x.line, evt); else { st.level = i; crumbs(); paint(); } };
+            a.onclick = (evt) => {
+                evt.stopPropagation();
+                if (Keymap.isModEvent(evt)) openAt(view.app, it.file, x.line, evt);
+                else { st.level = i; p.recordDayPlay((dp) => recordDayCount(dp, "ctxExpanded", 1)); crumbs(); paint(); }
+            };
         });
         if (st.level == null) return;
         bc.createSpan({ cls: "cw-crumb cw-crumb-fold", text: t("fold") }).onclick = (evt) => { evt.stopPropagation(); st.level = null; crumbs(); paint(); };
     };
     crumbs(); paint();
     if (prev) {
-        c.cwState = { st, refill: () => {} };
+        c.cwState = { st, refill: () => {}, refreshMode: refreshFrames };
+        refreshFrames();
         c.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
         c.addEventListener("mousedown", () => view.select(c));
         c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
         return c;
     }
 
+    const packNow = () => (p.isPlayMode() ? normalizeFxPack(p.settings.fxPack) : "classic");
     const doUncard = async () => {
         const res = await p.poolService.uncard(it);
         if (!res.ok) { new Notice(t(res.reason)); return; }
-        undoNotice(t("uncarded", { f: it.file.basename }), res.undo);
-        if (p.settings.fxSound) FX.erase(fxVol(p.settings));
+        p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
+        tryResolveLeech(view, c, st);
+        for (const v of p.views()) v.updateGoal();
+        undoNotice(t("uncarded", { f: it.file.basename }), async () => {
+            const ok = await res.undo();
+            if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1)); for (const v of p.views()) v.updateGoal(); }
+            return ok;
+        });
+        if (p.settings.fxSound) FX.erase(fxVol(p.settings), packNow());
         view.dismissWalk(c);
     };
     const row = c.createDiv({ cls: "cw-actions" }), statusEl = p.scheduler.enabled ? c.createDiv({ cls: "cw-anki", text: "…" }) : null;
+    const doBurn = async (bb) => {
+        const rect = bb.getBoundingClientRect();
+        row.querySelectorAll("button").forEach((x) => (x.disabled = true));
+        p.tracker.spend(st);
+        try {
+            const res = await p.scheduler.suspendCard(st.card.cardId);
+            if (!p.scheduler.isLocal()) p.sync.snapSoon();
+            st.answered = true;
+            if (!st.goal) p.tracker.tick(st, "look");
+            row.empty(); c.querySelector(".cw-leech")?.remove();
+            if (statusEl) { statusEl.removeClass("is-off"); statusEl.addClass("is-done"); statusEl.setText(t("burnFloat")); }
+            recordSessionBurn(view.recap, 1);
+            p.recordDayPlay((dp) => recordDayCount(dp, "burned", 1));
+            const pack = normalizeFxPack(p.settings.fxPack), vol = fxVol(p.settings);
+            if (p.settings.fxSound) FX.burn(vol, pack);
+            if (p.settings.fxAnim) {
+                FX.burst(rect, true, true, "burn");
+                FX.float(rect, t("burnFloat"), "is-burn");
+                FX.cardReact(c, "big");
+            }
+            tryResolveLeech(view, c, st, rect, 260);
+            for (const v of p.views()) v.updateGoal();
+            if (p.settings.fxAnim) {
+                const target = view.goalEl?.querySelector(".cw-trail-walker, .cw-trail-lamp, .cw-goal-text");
+                if (target?.isConnected) {
+                    FX.sparkTo(rect, target.getBoundingClientRect(), { color: "#e5a93c", gold: true, onArrive: () => FX.hopWalker(view.goalEl) });
+                }
+            }
+            flashCardSweep(c);
+            undoNotice(t("burnedOne"), async () => {
+                const ok = await res.undo();
+                if (ok) {
+                    recordSessionBurn(view.recap, -1);
+                    p.recordDayPlay((dp) => recordDayCount(dp, "burned", -1));
+                    for (const v of p.views()) v.updateGoal();
+                }
+                return ok;
+            });
+            setTimeout(() => st.done?.(), 650);
+        } catch (e) {
+            row.querySelectorAll("button").forEach((x) => (x.disabled = false));
+            new Notice(t("notRecorded", { e: e.message || e }));
+        }
+    };
+    const appendTutorBtn = () => {
+        const eng = resolveTutorEngine(p.settings.tutorEngine, !!getTutorDelegator(p));
+        const tb = row.createEl("button", {
+            text: t("tutorBtn"), cls: "cw-tutor-btn",
+            attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") },
+        });
+        tb.onclick = (evt) => { evt.stopPropagation(); openCardTutor(view, c, st, tb); };
+    };
     const syncButtons = () => {
         if (!st.revealed || st.answered) return;
         row.empty();
-        if (st.reviewable) answerButtons(view, row, statusEl, st);
+        if (st.reviewable) answerButtons(view, row, statusEl, st, c);
+        if (p.isPlayMode() && canBurnCard({
+            revealed: st.revealed, answered: st.answered, canSuspendCard: p.scheduler.canSuspendCard,
+            cardId: st.card?.cardId, interval: st.card?.interval, minDays: BURN_MIN_DAYS,
+        })) {
+            const bb = row.createEl("button", { text: t("burnBtn"), cls: "cw-burn-btn", attr: { "aria-label": t("burnTip") } });
+            bb.onclick = (evt) => { evt.stopPropagation(); doBurn(bb); };
+        }
+        appendTutorBtn();
         const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
         ub.onclick = (evt) => { evt.stopPropagation(); doUncard(); };
         renderLeechBar(view, c, st, doUncard);
     };
-    const reveal = () => { st.revealed = true; paint(); if (p.settings.fxSound) FX.reveal(fxVol(p.settings)); p.tracker.spend(st); p.tracker.tick(st, "look"); syncButtons(); };
-    if (hiddenOf(null, false) !== full) row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => { evt.stopPropagation(); reveal(); };
-    else syncButtons();
+    const reveal = () => {
+        st.revealed = true; paint();
+        if (p.settings.fxSound) FX.reveal(fxVol(p.settings), packNow());
+        p.tracker.spend(st); p.tracker.tick(st, "look"); syncButtons();
+        if (p.isPlayMode() && p.settings.fxAnim) FX.cardReveal(c, body, row);
+    };
+    if (hiddenOf(null, false) !== full) {
+        row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => { evt.stopPropagation(); reveal(); };
+        appendTutorBtn();
+    } else syncButtons();
 
     const refill = async () => {
         if (!statusEl || st.answered) return;
@@ -103,7 +204,7 @@ export function renderWalkCard(view, parent, it, depth) {
         if (!res.ok) {
             statusEl.setText(res.statusText);
             if (res.retryable) statusEl.createEl("button", { text: t("retry") }).onclick = (evt) => { evt.stopPropagation(); refill(); };
-            st.reviewable = false; statusEl.toggleClass("is-off", !!res.off); syncButtons(); return;
+            st.reviewable = false; statusEl.toggleClass("is-off", !!res.off); refreshFrames(); syncButtons(); return;
         }
         st.card = res.card || null;
         const needRepaint = (!st.revealed && res.targetCloze && st.target !== res.targetCloze) || (!st.revealed && !!res.reverse !== st.reverse);
@@ -113,21 +214,26 @@ export function renderWalkCard(view, parent, it, depth) {
         st.reviewable = !!res.reviewable;
         statusEl.setText(res.statusText);
         statusEl.toggleClass("is-off", !!res.off);
+        refreshFrames();
         syncButtons();
     };
-    c.cwState = { st, refill };
+    const refreshMode = () => { refreshFrames(); syncButtons(); };
+    c.cwState = { st, refill, refreshMode };
+    refreshFrames();
     if (statusEl) refill();
+    attachFocusSwipe(view, c, st);
     c.addEventListener("mousedown", () => view.select(c));
     c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
-    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard));
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c));
     return c;
 }
 
-function answerButtons(view, row, el, st) {
+function answerButtons(view, row, el, st, cardEl) {
     const p = view.plugin;
-    for (const ease of [1, 2, 3, 4]) {
+    const eases = p.settings.simpleRating ? [1, 3] : [1, 2, 3, 4];
+    for (const ease of eases) {
         const b = row.createEl("button", { cls: `cw-ease is-${ease}` });
-        b.createSpan({ text: t("ease" + ease) });
+        b.createSpan({ text: p.settings.simpleRating ? t(ease === 1 ? "simpleAgain" : "simpleGood") : t("ease" + ease) });
         const ivlHint = st.card?._preview?.[ease];
         if (ivlHint) b.createSpan({ cls: "cw-ease-ivl", text: ivlHint });
         b.onclick = async (evt) => {
@@ -135,22 +241,110 @@ function answerButtons(view, row, el, st) {
             const rect = b.getBoundingClientRect();
             row.querySelectorAll("button").forEach((x) => (x.disabled = true));
             p.tracker.spend(st);
-            const dur = Math.max(1, Math.round(st.ms / 1000));
+            const dur = Math.max(1, Math.round(st.ms / 1000)), prevIvl = st.card?.interval ?? null, prevQ = st.card?.queue ?? 2;
+            const swiped = !!st._swipeExit;
+            st._swipeExit = false;
+            const prevGhost = p.isPlayMode() ? p.scheduler.ghostOf(st.card) : null;
+            clearInterlude(view);
             try {
                 const res = await p.scheduler.answer(st.card, ease, dur);
                 st.answered = true; st.ease = ease; st.label = res.label;
                 p.tracker.tick(st, "answer", ease);
-                if (ease === 1 && st.it && !st.it.again && view.walkQueue) { view.walkQueue.splice(Math.min(3, view.walkQueue.length), 0, { ...st.it, again: true }); view.updateLeft(); }
-                row.empty(); row.closest(".cw-card")?.querySelector(".cw-leech")?.remove();
-                el.removeClass("is-off"); el.addClass("is-done"); el.setText(res.label);
-                const good = ease >= 3;
-                view.combo = good ? (view.combo || 0) + 1 : ease === 1 ? 0 : view.combo || 0;
-                if (p.settings.fxAnim) FX.burst(rect, good);
-                if (p.settings.fxSound) { if (good) FX.up(fxVol(p.settings), (view.combo - 1) * 2); else FX.down(fxVol(p.settings)); }
-                if (good && view.combo >= 3 && p.settings.fxAnim) FX.float(rect, `×${view.combo}`);
-                setTimeout(() => st.done?.(), 900);
+                let againOffset = 0;
+                if (ease === 1 && st.it && !st.it.again && view.walkQueue) {
+                    againOffset = Math.min(3, view.walkQueue.length);
+                    view.walkQueue.splice(againOffset, 0, { ...st.it, again: true });
+                    view.updateLeft();
+                }
+                row.empty(); cardEl.querySelector(".cw-leech")?.remove();
+                el.removeClass("is-off"); el.addClass("is-done");
+                const isPlay = p.isPlayMode(), trackPlay = !!p.settings.gamifyEnabled, effPrev = res.prevIvl ?? prevIvl;
+                const stageHit = trackPlay ? crossedStage(effPrev, res.nextIvl, ease, res.prevQueue ?? prevQ) : null;
+                const rescued = !!(trackPlay && st.it.again && ease >= 3);
+                const ghostCleared = !!(prevGhost && ease >= 3 && prevGhost.lit + 1 >= prevGhost.total);
+                el.setText(
+                    isPlay && ease === 1 && againOffset > 0
+                        ? t("againTuck", { n: againOffset })
+                        : res.label + (isPlay && res.nextIvl >= 3 && stageHit && !stageHit.major ? ` · ${stageLabel(stageHit.to.id)}` : ""),
+                );
+                const lateTier = view.lastLate?.get(p.scheduler.noteKey(st.it)) || 0;
+                if (trackPlay) {
+                    const subj = !st.it.lang && p.subjects.list().length ? p.subjects.of(st.it) : "";
+                    const title = plain(cardMd(st.it.text).split("\n")[0]);
+                    const ansInfo = {
+                        rescued, majorMilestone: !!stageHit?.major, subject: subj,
+                        prevIvl: effPrev, at: st.it.at || 0, lateTier,
+                        title, path: st.it.file.path, line: st.it.line,
+                    };
+                    recordSessionAnswer(view.recap, { ms: st.ms || 0, ...ansInfo });
+                    p.recordDayPlay((dp) => recordDayAnswer(dp, {
+                        ...ansInfo, focused: !!view.focus.focused,
+                        reunion: (effPrev != null && Number(effPrev) >= 30) || lateTier >= 2,
+                    }));
+                }
+                const vol = fxVol(p.settings), good = ease >= 3;
+                let hasAnswerFloat = false;
+                const isBig = !!(isPlay && (stageHit?.major || rescued || ghostCleared));
+                if (isPlay) {
+                    const pack = normalizeFxPack(p.settings.fxPack), flowRes = view.advanceFlow();
+                    const fx = pickAnswerFx({
+                        goalRecent: Date.now() - (view.lastGoalFxAt || 0) < GOAL_FX_SUPPRESS_MS,
+                        stageHit, rescued, ghostCleared, tieredUp: flowRes.tieredUp, ease,
+                    });
+                    if (p.settings.fxSound && fx.sound !== "none") {
+                        if (fx.sound === "milestone") FX.milestone(vol, pack);
+                        else if (fx.sound === "rescue") FX.rescue(vol, pack);
+                        else if (fx.sound === "flowUp") FX.flowUp(vol, flowRes.tier, pack);
+                        else if (fx.sound === "easy") FX.easy(vol, flowPitchStep(flowRes.count), pack, flowRes.tier);
+                        else if (fx.sound === "up") FX.up(vol, flowPitchStep(flowRes.count), pack, flowRes.tier);
+                        else if (fx.sound === "hard") FX.hard(vol, pack);
+                        else FX.down(vol, pack);
+                    }
+                    if (p.settings.fxAnim) {
+                        const burstKind = stageHit?.major ? "milestone" : (rescued || ghostCleared) ? "rescue" : ease === 4 ? "easy" : ease === 3 ? "good" : ease === 2 ? "hard" : "again";
+                        FX.burst(rect, ease >= 2, isBig, burstKind);
+                        FX.cardReact(cardEl, isBig ? "big" : burstKind);
+                        if (stageHit?.major) { FX.float(rect, `${stageLabel(stageHit.from.id)} → ${stageLabel(stageHit.to.id)}`, "is-milestone"); hasAnswerFloat = true; }
+                        else if (rescued) { FX.float(rect, t("rescuedFloat"), "is-rescue"); hasAnswerFloat = true; }
+                        else if (flowRes.tieredUp) { FX.float(rect, t("flowUp", { n: flowRes.count }), "is-flow"); hasAnswerFloat = true; }
+                    }
+                    if (stageHit?.major) flashCardSweep(cardEl);
+                } else {
+                    if (p.settings.fxAnim) FX.burst(rect, good);
+                    if (p.settings.fxSound) { if (good) FX.up(vol, 0, "classic"); else FX.down(vol, "classic"); }
+                }
+                if (ghostCleared) {
+                    cardEl.querySelectorAll(".cw-ghost-dot").forEach((d) => d.addClass("is-lit"));
+                    if (isPlay && p.settings.fxAnim) {
+                        const popGhost = () => FX.float(rect, t("ghostClearedFloat"), "is-rescue");
+                        if (hasAnswerFloat) setTimeout(popGhost, 260);
+                        else popGhost();
+                        hasAnswerFloat = true;
+                    }
+                }
+                if (ease >= 3) tryResolveLeech(view, cardEl, st, rect, hasAnswerFloat ? 260 : 0);
+                if (trackPlay) for (const v of p.views()) v.updateGoal();
+                if (isPlay && p.settings.fxAnim && !swiped) {
+                    const doneNow = p.tracker.goalDone(), goalNow = p.tracker.goalTarget();
+                    const target = view.goalEl?.querySelector(doneNow >= goalNow ? ".cw-trail-lamp" : ".cw-trail-walker")
+                        || view.goalEl?.querySelector(".cw-goal-text");
+                    if (target?.isConnected) {
+                        const color = ease === 1 ? "#e0a53c" : ease === 4 ? "#48dbfb" : isBig ? "#ffd166" : "#5cc495";
+                        FX.sparkTo(rect, target.getBoundingClientRect(), { color, gold: isBig, onArrive: () => FX.hopWalker(view.goalEl) });
+                    }
+                }
+                maybeShowInterlude(view);
+                const delay = swiped ? 120 : !isPlay ? 900 : isBig ? 880 : ease === 1 ? 640 : 520;
+                setTimeout(() => st.done?.(swiped ? { skipFlipOut: true } : undefined), delay);
                 if (res.checkDuration && (await res.checkDuration())) el.setText(el.getText() + t("durWarn"));
-            } catch (e) { row.querySelectorAll("button").forEach((x) => (x.disabled = false)); new Notice(t("notRecorded", { e: e.message || e })); }
+            } catch (e) {
+                if (swiped) {
+                    cardEl.removeClass("is-swiping", "is-swipe-fly");
+                    cardEl.setCssStyles({ transform: "", opacity: "", transition: "" });
+                }
+                row.querySelectorAll("button").forEach((x) => (x.disabled = false));
+                new Notice(t("notRecorded", { e: e.message || e }));
+            }
         };
     }
 }

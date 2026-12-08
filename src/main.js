@@ -1,15 +1,17 @@
 import * as obsidian from "obsidian";
 import { Notice, Platform, Plugin, moment } from "obsidian";
-import { DEFAULTS, VIEW } from "./constants.js";
+import { DAY_PLAY_DAYS, DEFAULTS, VIEW } from "./constants.js";
 import { initI18n, t } from "./i18n.js";
-import { AnkiClient } from "./anki.js";
+import { AnkiClient, hasAnkiVaultHint, shouldProbeAnki } from "./anki.js";
 import { SubjectIndex } from "./subjects.js";
 import { CardPool } from "./pool.js";
 import { ReviewTracker, todayKey } from "./tracker.js";
 import { SchedulerRouter } from "./scheduler.js";
 import { SyncManager } from "./relay.js";
 import { FX, fxVol } from "./fx.js";
+import { ensureDayPlay, normalizeFxPack, resolvePlayMode } from "./gamify.js";
 import { CardView } from "./view.js";
+import { renderSync } from "./sync-panel.js";
 import { CWSettings } from "./settings.js";
 
 export default class CardWalk extends Plugin {
@@ -24,6 +26,10 @@ export default class CardWalk extends Plugin {
         this.tracker = new ReviewTracker(this);
         this.sync = new SyncManager(this);
         this.scheduler = new SchedulerRouter(this);
+        this._syncCleanups = [];
+        this.ankiOffer = null;
+        this.ankiProbed = false;
+        this._unloaded = false;
         await this.scheduler.init();
         if (this.mobile && !this.scheduler.isLocal()) this.sync.initMobileSnap();
 
@@ -39,6 +45,13 @@ export default class CardWalk extends Plugin {
                 else this.sync.poll(true);
             },
         });
+        this.addCommand({
+            id: "toggle-play-mode", name: t("togglePlayMode"),
+            callback: () => {
+                if (!this.settings.gamifyEnabled) { new Notice(t("playModeDisabled")); return; }
+                this.setPlayMode(!this.isPlayMode());
+            },
+        });
 
         this.app.workspace.onLayoutReady(async () => {
             const today = todayKey();
@@ -48,6 +61,7 @@ export default class CardWalk extends Plugin {
                 await this.openView(false);
             }
             this.startSync();
+            this.checkAnkiOffer().catch((e) => console.warn("[card-walk] Anki 探测", e));
             if (!this.mobile) {
                 this.classifyTimer = setTimeout(() => this.subjects.classify().catch((e) => console.warn("[card-walk] 归学科", e)), 30000);
                 this.registerInterval(window.setInterval(() => this.subjects.classify().catch((e) => console.warn("[card-walk] 归学科", e)), 30 * 60 * 1000));
@@ -56,8 +70,10 @@ export default class CardWalk extends Plugin {
     }
 
     onunload() {
+        this._unloaded = true;
         clearTimeout(this.classifyTimer);
         this.classifyTimer = null;
+        this.stopSync();
         this.sync?.stop();
         this.flushPending();
     }
@@ -74,24 +90,113 @@ export default class CardWalk extends Plugin {
     }
 
     startSync() {
-        if (this.scheduler?.isLocal()) return;
+        if (this.scheduler?.isLocal() || this._syncCleanups.length) return;
         const tick = () => this.sync.loopTick();
         try {
             const url = URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 2500)"], { type: "text/javascript" }));
             const w = new Worker(url);
             w.onmessage = tick;
-            this.register(() => { w.terminate(); URL.revokeObjectURL(url); });
+            this._syncCleanups.push(() => { w.terminate(); URL.revokeObjectURL(url); });
         } catch (e) { console.warn("[card-walk] Worker 定时器起不来，只用普通定时器", e); }
-        this.registerInterval(window.setInterval(tick, 5000));
-        this.registerDomEvent(document, "visibilitychange", () => { if (!document.hidden) this.sync.poll(); });
+        const iv = window.setInterval(tick, 5000);
+        this._syncCleanups.push(() => window.clearInterval(iv));
+        const onVis = () => { if (!document.hidden) this.sync.poll(); };
+        document.addEventListener("visibilitychange", onVis);
+        this._syncCleanups.push(() => document.removeEventListener("visibilitychange", onVis));
         this.sync.poll();
     }
 
+    stopSync() {
+        for (const fn of this._syncCleanups.splice(0)) fn();
+    }
+
+    async setSchedulerMode(mode) {
+        const next = mode === "anki" ? "anki" : "local";
+        if (next === "anki") {
+            if (this.scheduler.local.saveTimer) await this.scheduler.flush();
+            this.settings.schedulerMode = "anki";
+            this.settings.ankiPrompt = "accepted";
+            this.ankiOffer = null;
+            await this.saveData(this.settings);
+            if (this.mobile) this.sync.initMobileSnap();
+            this.startSync();
+        } else {
+            this.stopSync();
+            this.sync.stop();
+            this.settings.schedulerMode = "local";
+            if (!this.settings.ankiPrompt) this.settings.ankiPrompt = "dismissed";
+            this.ankiOffer = null;
+            await this.scheduler.init();
+            await this.saveData(this.settings);
+        }
+        this.views().forEach((vw) => vw.render());
+    }
+
+    async dismissAnkiOffer() {
+        this.ankiOffer = null;
+        this.settings.ankiPrompt = "dismissed";
+        await this.saveData(this.settings);
+        this.views().forEach((vw) => vw.syncEl && renderSync(vw));
+    }
+
+    async checkAnkiOffer() {
+        if (this.ankiProbed || !shouldProbeAnki({ mobile: this.mobile, schedulerMode: this.settings.schedulerMode, ankiPrompt: this.settings.ankiPrompt })) return;
+        this.ankiProbed = true;
+        const live = await this.ankiClient.probeVersion();
+        if (this._unloaded || this.settings.schedulerMode === "anki" || this.settings.ankiPrompt) return;
+        if (live) {
+            this.ankiOffer = "live";
+            this.views().forEach((vw) => vw.syncEl && renderSync(vw));
+            return;
+        }
+        const vaultHit = hasAnkiVaultHint({
+            manifests: this.app.plugins?.manifests,
+            files: this.app.vault.getMarkdownFiles(),
+            getCache: (f) => this.app.metadataCache.getFileCache(f),
+            relayUrl: this.settings.relayUrl,
+        });
+        if (vaultHit) {
+            this.ankiOffer = "vault";
+            this.views().forEach((vw) => vw.syncEl && renderSync(vw));
+            return;
+        }
+        this.settings.ankiPrompt = "dismissed";
+        await this.saveData(this.settings);
+    }
+
     onGoalMet(goal, views) {
+        const now = Date.now();
+        for (const v of views) v.lastGoalFxAt = now;
         const bar = views.map((v) => v.goalEl).find((g) => g?.isConnected);
-        if (this.settings.fxAnim && bar) setTimeout(() => FX.confetti(bar.getBoundingClientRect()), 250);
-        if (this.settings.fxSound) setTimeout(() => FX.goal(fxVol(this.settings)), 250);
+        const pack = this.isPlayMode() ? normalizeFxPack(this.settings.fxPack) : "classic";
+        if (this.settings.fxAnim && bar) {
+            const lamp = bar.querySelector(".cw-trail-lamp");
+            const anchor = lamp || bar;
+            setTimeout(() => {
+                FX.confetti(anchor.getBoundingClientRect());
+                lamp?.animate?.([{ transform: "translate(-50%, -50%) scale(1)" }, { transform: "translate(-50%, -50%) scale(1.85)", offset: 0.35 }, { transform: "translate(-50%, -50%) scale(1)" }], { duration: 420 });
+            }, 250);
+        }
+        if (this.settings.fxSound) setTimeout(() => FX.goal(fxVol(this.settings), pack), 250);
         new Notice(t("goalDone", { goal }));
+    }
+
+    isPlayMode() { return resolvePlayMode(this.settings.gamifyEnabled, this.local.playMode); }
+
+    setPlayMode(on) {
+        this.local.playMode = !!on;
+        this.saveLocal();
+        for (const v of this.views()) v.applyPlayMode();
+    }
+
+    recordDayPlay(fn) {
+        if (!this.settings.gamifyEnabled) return null;
+        const day = this.tracker.businessDay();
+        const map = (this.local.dayPlay ||= {});
+        const entry = ensureDayPlay(map, day, DAY_PLAY_DAYS);
+        const res = fn(entry, day);
+        this.saveLocal();
+        return res;
     }
 
     async saveSettings() { await this.saveData(this.settings); }
@@ -111,7 +216,7 @@ export default class CardWalk extends Plugin {
 
     loadLocal() {
         const m = this.mobile;
-        const l = Object.assign({ goalHist: {}, walkMode: "main", walkRange: "all", lastAutoOpen: "", mine: [] }, this.lsGet("local") || {});
+        const l = Object.assign({ goalHist: {}, walkMode: "main", walkRange: "all", walkStyle: "standard", lastAutoOpen: "", mine: [], playMode: null }, this.lsGet("local") || {});
         if (!l.dev) l.dev = (m ? "m-" : "d-") + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         if (!l.name) l.name = m ? (Platform.isIosApp ? (Platform.isTablet ? "iPad" : "iPhone") : "Android") : Platform.isMacOS ? "Mac" : Platform.isWin ? "Windows" : "Linux";
         this.lsSet("local", l);

@@ -14,10 +14,13 @@ export function undoNotice(msg, undoFn) {
 
 export async function copyTutorPrompt(text) {
     try {
-        await window.navigator?.clipboard?.writeText(text);
+        if (!window.navigator?.clipboard?.writeText) throw new Error("clipboard unavailable");
+        await window.navigator.clipboard.writeText(text);
         new Notice(t("tutorCopied"));
+        return true;
     } catch (e) {
         new Notice(t("tutorCopyFail", { e: e?.message || e }));
+        return false;
     }
 }
 
@@ -28,13 +31,21 @@ export function getTutorDelegator(plugin) {
 
 export async function dispatchToTutor(view, item, promptText) {
     const delegate = getTutorDelegator(view.plugin);
-    if (!delegate) { await copyTutorPrompt(promptText); return; }
+    if (!delegate) return copyTutorPrompt(promptText);
     try {
         await delegate({ file: item.file, line: item.line, newSession: true, promptSuffix: promptText, explicitVault: true });
         new Notice(t("tutorDispatched"));
+        return true;
     } catch (e) {
-        try { await window.navigator?.clipboard?.writeText(promptText); } catch { /* 剪贴板兜底失败不覆盖原错误 */ }
+        let copied = false;
+        try {
+            if (window.navigator?.clipboard?.writeText) {
+                await window.navigator.clipboard.writeText(promptText);
+                copied = true;
+            }
+        } catch { /* 剪贴板兜底失败不覆盖原错误 */ }
         new Notice(t("tutorDispatchFallback", { e: e?.message || e }));
+        return copied;
     }
 }
 

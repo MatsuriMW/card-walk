@@ -1,0 +1,226 @@
+import { MarkdownRenderer, Notice } from "obsidian";
+import { cardMd } from "./card-text.js";
+import { tryResolveLeech } from "./gamify-ui.js";
+import { lang, t } from "./i18n.js";
+import {
+    buildTutorSystemPrompt,
+    callTutorLlm,
+    hasTutorCredentials,
+    normalizeTutorEngine,
+    normalizeTutorProvider,
+    resolveTutorEngine,
+} from "./tutor-llm.js";
+import { buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, getTutorDelegator } from "./ui-shared.js";
+
+export function tutorEngineLabel(v) {
+    const k = normalizeTutorEngine(v);
+    if (k === "agent-deck") return t("tutorEngDeck");
+    if (k === "builtin") return t("tutorEngBuiltin");
+    return t("tutorEngAuto");
+}
+
+export function tutorProviderLabel(v) {
+    const k = normalizeTutorProvider(v);
+    if (k === "anthropic") return t("sTutorProvAnthropic");
+    if (k === "gemini") return t("sTutorProvGemini");
+    return t("sTutorProvOpenai");
+}
+
+function tutorReason(st, lt) {
+    const lapses = Number(st.card?.lapses) || 0;
+    if (!st.revealed) return t("tutorBeforeReveal");
+    if (lt > 0 && lapses >= lt) return t("leechMsg", { n: lapses });
+    return t("tutorAfterReveal");
+}
+
+export async function openCardTutor(view, cardEl, st, btn) {
+    const p = view.plugin;
+    const hasDeck = !!getTutorDelegator(p);
+    const engine = resolveTutorEngine(p.settings.tutorEngine, hasDeck);
+    const lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
+    const reason = tutorReason(st, lt);
+    if (engine === "agent-deck") {
+        if (btn) btn.disabled = true;
+        try {
+            if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+                tryResolveLeech(view, cardEl, st, btn?.getBoundingClientRect?.());
+            }
+        } finally {
+            if (btn?.isConnected) btn.disabled = false;
+        }
+        return;
+    }
+    toggleInlineTutor(view, cardEl, st, reason);
+}
+
+function buildSystem(view, st) {
+    const p = view.plugin, it = st.it;
+    const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
+    const pathLoc = `${it.file.path}#L${it.line + 1}` + (ctx ? ` (${ctx})` : "");
+    return buildTutorSystemPrompt({
+        langCode: lang(),
+        revealed: !!st.revealed,
+        cardMdText: cardMd(it.text),
+        pathLoc,
+        typeLabel: it.type || (it.kind === "card" ? t("kCard") : t("kCloze")),
+        lapses: Number(st.card?.lapses) || 0,
+        leechThreshold: Math.max(0, Number(p.settings.leechThreshold) || 0),
+    });
+}
+
+function toggleInlineTutor(view, cardEl, st, reason) {
+    if (st.tutorEl?.isConnected) {
+        const hide = !st.tutorEl.hasClass("is-hidden");
+        st.tutorEl.toggleClass("is-hidden", hide);
+        if (!hide) st.tutorEl.querySelector("textarea")?.focus();
+        return;
+    }
+    const p = view.plugin;
+    const hasDeck = !!getTutorDelegator(p);
+    const sess = (st.tutorSession ||= { messages: [], busy: false, error: "" });
+    const drawer = cardEl.createDiv({ cls: "cw-tutor-drawer" });
+    st.tutorEl = drawer;
+    drawer.addEventListener("click", (evt) => evt.stopPropagation());
+    drawer.addEventListener("mousedown", (evt) => evt.stopPropagation());
+    drawer.addEventListener("keydown", (evt) => {
+        if (evt.key === "Escape") {
+            evt.preventDefault(); evt.stopPropagation();
+            drawer.addClass("is-hidden");
+        }
+    });
+
+    const head = drawer.createDiv({ cls: "cw-tutor-head" });
+    head.createSpan({ cls: "cw-tutor-title", text: "Socratic Tutor" });
+    const hbtns = head.createSpan({ cls: "cw-tutor-head-btns" });
+    const contentBox = drawer.createDiv({ cls: "cw-tutor-body" });
+
+    const renderBody = () => {
+        contentBox.empty();
+        hbtns.empty();
+        const ready = hasTutorCredentials(p.settings);
+        if (ready) {
+            const jt = hbtns.createEl("button", { text: t("tutorJustTell"), cls: "cw-btn-quiet" });
+            jt.onclick = () => sendMessage(t("tutorJustTellPrompt"));
+        }
+        if (hasDeck) {
+            const dk = hbtns.createEl("button", { text: t("tutorToDeck"), cls: "cw-btn-quiet" });
+            dk.onclick = async () => {
+                if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+                    tryResolveLeech(view, cardEl, st, dk.getBoundingClientRect());
+                }
+            };
+        }
+        const cp = hbtns.createEl("button", { text: t("tutorCopyShort"), cls: "cw-btn-quiet" });
+        cp.onclick = async () => {
+            if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
+                tryResolveLeech(view, cardEl, st, cp.getBoundingClientRect());
+            }
+        };
+        if (ready) {
+            const rs = hbtns.createEl("button", { text: "↻", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorResetTip") } });
+            rs.onclick = () => { if (!sess.busy) { sess.messages = []; sess.error = ""; renderBody(); startIfEmpty(); } };
+        }
+        const cl = hbtns.createEl("button", { text: "×", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorCloseTip") } });
+        cl.onclick = () => drawer.addClass("is-hidden");
+
+        if (!ready) {
+            const box = contentBox.createDiv({ cls: "cw-tutor-setup" });
+            box.createDiv({ cls: "cw-hint", text: t("tutorNoKey") });
+            const acts = box.createDiv({ cls: "cw-actions" });
+            acts.createEl("button", { text: t("tutorOpenSettings"), cls: "mod-cta" }).onclick = () => {
+                view.app.setting?.open?.();
+                view.app.setting?.openTabById?.(p.manifest.id);
+            };
+            const cb = acts.createEl("button", { text: t("copyTutor") });
+            cb.onclick = async () => {
+                if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
+                    tryResolveLeech(view, cardEl, st, cb.getBoundingClientRect());
+                }
+            };
+            if (hasDeck) {
+                const db = acts.createEl("button", { text: t("dispatchTutor") });
+                db.onclick = async () => {
+                    if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+                        tryResolveLeech(view, cardEl, st, db.getBoundingClientRect());
+                    }
+                };
+            }
+            return;
+        }
+
+        const msgsEl = contentBox.createDiv({ cls: "cw-tutor-msgs" });
+        for (const m of sess.messages) {
+            if (m.hidden) continue;
+            const bubble = msgsEl.createDiv({ cls: `cw-tutor-msg cw-md markdown-rendered is-${m.role}` });
+            if (m.role === "assistant") MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
+            else bubble.setText(m.content);
+        }
+        if (sess.busy) msgsEl.createDiv({ cls: "cw-tutor-msg is-status", text: t("tutorThinking") });
+        if (sess.error) {
+            const errEl = msgsEl.createDiv({ cls: "cw-tutor-msg is-err" });
+            errEl.createSpan({ text: t("tutorErr", { e: sess.error }) });
+            errEl.createEl("button", { text: t("retry") }).onclick = () => retryLast();
+        }
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+
+        const form = contentBox.createDiv({ cls: "cw-tutor-form" });
+        const ta = form.createEl("textarea", { attr: { rows: 2, placeholder: t("tutorPlaceholder") } });
+        ta.disabled = sess.busy;
+        const sendBtn = form.createEl("button", { text: t("tutorSend"), cls: "mod-cta" });
+        sendBtn.disabled = sess.busy;
+        const submit = () => {
+            const text = ta.value.trim();
+            if (!text || sess.busy) return;
+            ta.value = "";
+            sendMessage(text);
+        };
+        ta.addEventListener("keydown", (evt) => {
+            if (evt.key === "Enter" && !evt.shiftKey && !evt.isComposing) {
+                evt.preventDefault();
+                submit();
+            }
+        });
+        sendBtn.onclick = submit;
+        if (!sess.busy && sess.messages.some((m) => !m.hidden)) ta.focus();
+    };
+
+    const runTurn = async () => {
+        if (sess.busy) return;
+        sess.busy = true;
+        sess.error = "";
+        renderBody();
+        try {
+            const apiMsgs = sess.messages.map((m) => ({ role: m.role, content: m.content }));
+            const reply = await callTutorLlm(p.settings, buildSystem(view, st), apiMsgs);
+            sess.messages.push({ role: "assistant", content: reply });
+            tryResolveLeech(view, cardEl, st, drawer.getBoundingClientRect());
+        } catch (e) {
+            sess.error = e?.message || String(e);
+            new Notice(t("tutorErr", { e: sess.error }));
+        } finally {
+            sess.busy = false;
+            if (drawer.isConnected) renderBody();
+        }
+    };
+
+    const sendMessage = (text) => {
+        if (sess.busy) return;
+        sess.messages.push({ role: "user", content: text });
+        runTurn();
+    };
+
+    const retryLast = () => {
+        if (sess.busy) return;
+        if (!sess.messages.length) sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
+        runTurn();
+    };
+
+    const startIfEmpty = () => {
+        if (!hasTutorCredentials(p.settings) || sess.messages.length || sess.busy) return;
+        sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
+        runTurn();
+    };
+
+    renderBody();
+    startIfEmpty();
+}

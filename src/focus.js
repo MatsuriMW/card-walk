@@ -36,6 +36,7 @@ export class FocusController {
 
     onEscape(evt, viewType) {
         if (!this.focused || evt.key !== "Escape" || evt.metaKey || evt.ctrlKey || evt.altKey || evt.shiftKey || evt.isComposing) return;
+        if (evt.target instanceof HTMLElement && evt.target.closest(".cw-tutor-drawer")) return;
         if (this.view.app.workspace.getActiveViewOfType(viewType) !== this.view) return;
         this.exit();
         evt.preventDefault();

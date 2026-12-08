@@ -3,6 +3,8 @@ import { INBOX_BADGE_CAP, INBOX_STALE_DAYS } from "./constants.js";
 import { diffIsoDays, formatTutorPrompt } from "./card-meta.js";
 import { cardMd } from "./card-text.js";
 import { openAt } from "./dom.js";
+import { recordDayCount } from "./gamify.js";
+import { tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
 import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "./inbox.js";
 import { allCards } from "./pool.js";
@@ -14,25 +16,39 @@ export function renderLeechBar(view, cardEl, st, onUncard) {
     const lapses = Number(st.card?.lapses) || 0;
     if (!st.revealed || st.answered || !lt || lapses < lt) return;
     const bar = cardEl.createDiv({ cls: "cw-leech" });
-    bar.createSpan({ cls: "cw-leech-msg", text: t("leechMsg", { n: lapses }) });
+    bar.createSpan({ cls: "cw-leech-msg", text: t(p.isPlayMode() ? "leechPlayMsg" : "leechMsg", { n: lapses }) });
     const btns = bar.createSpan({ cls: "cw-leech-btns" });
-    btns.createEl("button", { text: t("copyTutor") }).onclick = (evt) => {
+    btns.createEl("button", { text: t("copyTutor") }).onclick = async (evt) => {
         evt.stopPropagation();
-        copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
+        const r = evt.currentTarget.getBoundingClientRect();
+        if (await copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) {
+            tryResolveLeech(view, cardEl, st, r);
+        }
     };
     if (getTutorDelegator(p)) {
-        btns.createEl("button", { text: t("dispatchTutor") }).onclick = (evt) => {
+        btns.createEl("button", { text: t("dispatchTutor") }).onclick = async (evt) => {
             evt.stopPropagation();
-            dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })));
+            const r = evt.currentTarget.getBoundingClientRect();
+            if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) {
+                tryResolveLeech(view, cardEl, st, r);
+            }
         };
     }
     if (p.scheduler.canSuspendCard && st.card?.cardId) {
         btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
             evt.stopPropagation();
+            const r = evt.currentTarget.getBoundingClientRect();
             try {
                 const res = await p.scheduler.suspendCard(st.card.cardId);
                 if (!p.scheduler.isLocal()) p.sync.snapSoon();
-                undoNotice(t("suspendedOne"), res.undo);
+                p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
+                tryResolveLeech(view, cardEl, st, r);
+                for (const v of p.views()) v.updateGoal();
+                undoNotice(t("suspendedOne"), async () => {
+                    const ok = await res.undo();
+                    if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1)); for (const v of p.views()) v.updateGoal(); }
+                    return ok;
+                });
                 st.done?.();
             } catch (e) { new Notice(t("notRecorded", { e: e.message || e })); }
         };
@@ -59,29 +75,38 @@ function renderInboxCard(view, box, d, todayIso) {
     MarkdownRenderer.render(view.app, cardMd(d.text), body, d.file.path, view);
     renderSrcLink(view, card, d);
 
-    const wrapUndo = (res, msg) => undoNotice(msg, async () => { const ok = await res.undo(); view.render(); return ok; });
+    const wrapUndo = (res, msg, field = "inboxActed", delta = 1) => undoNotice(msg, async () => {
+        const ok = await res.undo();
+        if (ok && field) p.recordDayPlay((dp) => recordDayCount(dp, field, -delta));
+        view.render();
+        return ok;
+    });
     const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
     actions.createEl("button", { text: t("promote"), cls: "mod-cta" }).onclick = async () => {
         const res = await promoteDraft(p, d);
         if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+        p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("promotedTo", { p: res.targetPath }));
         view.render();
     };
     actions.createEl("button", { text: t("dismiss") }).onclick = async () => {
         const res = await dismissDraft(p, d, todayIso);
         if (!res.ok) { new Notice(t(res.reason)); return; }
+        p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("dismissedMsg"));
         view.render();
     };
     actions.createEl("button", { text: t("toTutor") }).onclick = async () => {
         const res = await moveDraftToTutor(p, d);
         if (!res.ok) { new Notice(t(res.reason)); return; }
+        p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("movedTutorMsg"));
         view.render();
     };
     actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet" }).onclick = async () => {
         const res = await deferDraft(p, d, todayIso);
         if (!res.ok) { new Notice(t(res.reason)); return; }
+        p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         new Notice(t("deferredTo", { d: res.cool }));
         view.render();
     };
@@ -91,6 +116,7 @@ function renderInboxCard(view, box, d, todayIso) {
         menu.addItem((i) => i.setTitle(t("keepPlain")).setIcon("eraser").onClick(async () => {
             const res = await keepPlainDraft(p, d);
             if (!res.ok) { new Notice(t(res.reason)); return; }
+            p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
             wrapUndo(res, t("keptPlainMsg"));
             view.render();
         }));
@@ -126,7 +152,13 @@ export function renderInboxTab(view, sec, pool, todayIso) {
             evt.preventDefault(); evt.stopPropagation();
             const res = await dismissMany(view.plugin, stale, todayIso);
             if (!res.ok) return;
-            undoNotice(t("dismissedManyMsg", { n: res.count }), async () => { const ok = await res.undo(); view.render(); return ok; });
+            view.plugin.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", res.count || 0));
+            undoNotice(t("dismissedManyMsg", { n: res.count }), async () => {
+                const ok = await res.undo();
+                if (ok) view.plugin.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -(res.count || 0)));
+                view.render();
+                return ok;
+            });
             view.render();
         };
         for (const d of stale) renderInboxCard(view, det, d, todayIso);
@@ -157,7 +189,13 @@ export function renderTutorTab(view, sec, pool) {
         actions.createEl("button", { text: t("tutorDone") }).onclick = async () => {
             const res = await toggleTutorDone(view.plugin, it);
             if (!res.ok) { new Notice(t(res.reason)); return; }
-            undoNotice(t("tutorDoneMsg"), async () => { const ok = await res.undo(); view.render(); return ok; });
+            view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
+            undoNotice(t("tutorDoneMsg"), async () => {
+                const ok = await res.undo();
+                if (ok) view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", -1));
+                view.render();
+                return ok;
+            });
             view.render();
         };
     }
@@ -220,7 +258,7 @@ export function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since,
     renderChipRow(sec, "cw-subjects cw-types", chips, (val) => { p.local.walkType = val; p.saveLocal(); view.render(); });
 }
 
-export function showWalkCardMenu(view, evt, it, st, onUncard) {
+export function showWalkCardMenu(view, evt, it, st, onUncard, cardEl) {
     evt.preventDefault(); evt.stopPropagation();
     const p = view.plugin, menu = new Menu();
     menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
@@ -231,9 +269,13 @@ export function showWalkCardMenu(view, evt, it, st, onUncard) {
             st.done?.();
         }));
     }
-    menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(() => copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))));
+    menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(async () => {
+        if (await copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))) tryResolveLeech(view, cardEl, st);
+    }));
     if (getTutorDelegator(p)) {
-        menu.addItem((i) => i.setTitle(t("dispatchTutor")).setIcon("send").onClick(() => dispatchToTutor(view, it, buildCardTutorPrompt(it, t("tutorManual")))));
+        menu.addItem((i) => i.setTitle(t("dispatchTutor")).setIcon("send").onClick(async () => {
+            if (await dispatchToTutor(view, it, buildCardTutorPrompt(it, t("tutorManual")))) tryResolveLeech(view, cardEl, st);
+        }));
     }
     menu.addItem((i) => i.setTitle(t("openSrc")).setIcon("file-text").onClick(() => openAt(view.app, it.file, it.line)));
     menu.showAtMouseEvent(evt);

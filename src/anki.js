@@ -1,8 +1,28 @@
 import { Notice, requestUrl } from "obsidian";
-import { ANKI_LIVE, ANKI_SYNC_TIMEOUT_MS, ANKI_TIMEOUT_MS, DUE_TTL_MS, PACING_TTL_MS, REVIEW_DAYS_TTL_MS, SYNC_DEBOUNCE_MS } from "./constants.js";
+import { ANKI_LIVE, ANKI_PROBE_TIMEOUT_MS, ANKI_SYNC_TIMEOUT_MS, ANKI_TIMEOUT_MS, DUE_TTL_MS, PACING_TTL_MS, REVIEW_DAYS_TTL_MS, SYNC_DEBOUNCE_MS } from "./constants.js";
 import { t } from "./i18n.js";
 import { extractBlockId } from "./card-text.js";
 import { trimSlash, withTimeout } from "./utils.js";
+
+export const ANKI_PLUGIN_IDS = ["flashcards-obsidian", "obsidian-to-anki"];
+
+export function shouldProbeAnki({ mobile, schedulerMode, ankiPrompt } = {}) {
+    return !mobile && schedulerMode !== "anki" && !ankiPrompt;
+}
+
+export function hasAnkiVaultHint({ manifests, files, getCache, relayUrl } = {}) {
+    if (String(relayUrl || "").trim()) return true;
+    for (const id of ANKI_PLUGIN_IDS) {
+        if (manifests && id in manifests) return true;
+    }
+    if (files && getCache) {
+        for (const f of files) {
+            const fc = getCache(f)?.frontmatter?.flashcards;
+            if (fc && typeof fc === "object") return true;
+        }
+    }
+    return false;
+}
 
 export class AnkiClient {
     constructor(plugin) {
@@ -13,11 +33,12 @@ export class AnkiClient {
         this.reviewDaysLoading = false;
         this.pacingCache = null;
         this.pacingLoading = false;
+        this.leechCache = null;
         this._nidCache = new WeakMap();
         this.syncTimer = null;
     }
 
-    invalidateDue() { this.dueCache = null; }
+    invalidateDue() { this.dueCache = null; this.leechCache = null; }
     invalidateReviewDays() { this.reviewDaysCache = null; }
 
     flushPending() {
@@ -111,6 +132,28 @@ export class AnkiClient {
         return r.json?.result;
     }
 
+    async probeVersion(timeoutMs = ANKI_PROBE_TIMEOUT_MS) {
+        if (this.plugin.mobile) return false;
+        const url = String(this.plugin.settings.ankiUrl || "").trim();
+        if (!url) return false;
+        try {
+            const r = await withTimeout(
+                requestUrl({
+                    url,
+                    method: "POST",
+                    contentType: "application/json",
+                    body: JSON.stringify({ action: "version", version: 6 }),
+                }),
+                timeoutMs,
+                "Anki probe timeout",
+            );
+            const j = r?.json;
+            return !j?.error && typeof j?.result === "number";
+        } catch {
+            return false;
+        }
+    }
+
     // 块对应的 Anki 笔记：Flashcards 把「块 id → nid」记在笔记属性 flashcards 里；块 id 在块首行末尾，或紧跟在块后面单独一行（^q-xxxx）
     nidOf(it) {
         const c = this.plugin.app.metadataCache.getFileCache(it.file) || null;
@@ -165,6 +208,34 @@ export class AnkiClient {
         const [due, nw] = await Promise.all([`is:due ${ANKI_LIVE}`, `is:new ${ANKI_LIVE}`].map((query) => this.anki("findNotes", { query })));
         this.dueCache = { at: Date.now(), notes: { due: new Set(due), open: new Set([...due, ...nw]), late: await this.lateNotes() } };
         return this.dueCache.notes;
+    }
+
+    async leechNoteKeys(lt, allowRpc = false) {
+        if (!lt || lt <= 0) return new Set();
+        if (this.plugin.mobile) {
+            const snap = this.plugin.sync.snap;
+            if (!snap?.lapses || !snap?.notes) return new Set();
+            const leechCids = new Set();
+            for (const [cid, n] of Object.entries(snap.lapses)) {
+                if (Number(n) >= lt) leechCids.add(Number(cid));
+            }
+            const out = new Set();
+            if (!leechCids.size) return out;
+            for (const [nid, cids] of Object.entries(snap.notes)) {
+                if (Array.isArray(cids) && cids.some((c) => leechCids.has(Number(c)))) out.add(Number(nid));
+            }
+            return out;
+        }
+        if (this.leechCache && this.leechCache.lt === lt && Date.now() - this.leechCache.at < DUE_TTL_MS) return this.leechCache.set;
+        if (!allowRpc) return new Set();
+        try {
+            const ids = await this.anki("findNotes", { query: `prop:lapses>=${lt} ${ANKI_LIVE}` });
+            const set = new Set((ids || []).map(Number));
+            this.leechCache = { at: Date.now(), lt, set };
+            return set;
+        } catch {
+            return new Set();
+        }
     }
 
     // 卡片状态的说法；复习卡的「还有几天」用 Anki 搜索 prop:due<=k 二分出来（AnkiConnect 不直接给日期）

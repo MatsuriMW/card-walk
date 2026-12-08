@@ -12,6 +12,13 @@ export function renderSync(view) {
         const line = el.createDiv({ cls: "cw-sync-line" });
         line.createSpan({ cls: "cw-dot" });
         line.createSpan({ cls: "cw-sync-text", text: t("localModeStatus") });
+        if (p.ankiOffer) {
+            const box = el.createDiv({ cls: "cw-anki-offer" });
+            box.createDiv({ cls: "cw-anki-offer-text", text: t(p.ankiOffer === "live" ? "ankiOfferLive" : "ankiOfferVault") });
+            const btns = box.createDiv({ cls: "cw-anki-offer-btns" });
+            btns.createEl("button", { cls: "cw-btn mod-cta", text: t("ankiOfferYes") }).addEventListener("click", () => p.setSchedulerMode("anki"));
+            btns.createEl("button", { cls: "cw-btn", text: t("ankiOfferNo") }).addEventListener("click", () => p.dismissAnkiOffer());
+        }
         return;
     }
     const v = p.sync.statusView();

@@ -1,3 +1,4 @@
+import { computeUpcomingDue, ghostProgress } from "./gamify.js";
 import { t } from "./i18n.js";
 import { LocalScheduler } from "./local-scheduler.js";
 import { allCards } from "./pool.js";
@@ -11,6 +12,7 @@ export class AnkiScheduler {
     async flush() {}
     noteKey(it) { return this.plugin.ankiClient.nidOf(it); }
     openNotes(_pool) { return this.plugin.ankiClient.openNotes(); }
+    leechNoteKeys(lt, allowRpc = false) { return this.plugin.ankiClient.leechNoteKeys(lt, allowRpc); }
     hasFreshPacingCache() { return this.plugin.ankiClient.hasFreshPacingCache(); }
 
     recentAddedCount(pool) {
@@ -69,13 +71,17 @@ export class AnkiScheduler {
     async answer(card, ease, dur) {
         const p = this.plugin;
         if (p.mobile) {
-            return { label: (await p.sync.recordAnswer(card.cardId, ease, dur)) ? t("savedUp") : t("savedLocal") };
+            return { label: (await p.sync.recordAnswer(card.cardId, ease, dur)) ? t("savedUp") : t("savedLocal"), prevIvl: null, nextIvl: null, prevLast: null, prevQueue: null };
         }
         if (!(await p.ankiClient.answerCard(card.cardId, ease, dur))) throw new Error(t("rejected"));
         const [after] = await p.ankiClient.anki("cardsInfo", { cards: [card.cardId] });
         p.ankiClient.invalidateDue(); p.ankiClient.scheduleSync(); p.sync.snapSoon();
         return {
             label: after.queue === 2 ? t("nextDays", { n: after.interval }) : t("soon"),
+            prevIvl: Number(card.interval) || 0,
+            nextIvl: after?.queue === 2 ? Number(after.interval) || 0 : 0,
+            prevLast: null,
+            prevQueue: Number(card.queue) || 0,
             checkDuration: p.settings.durationCheck ? async () => {
                 try {
                     const rv = (await p.ankiClient.anki("getReviewsOfCards", { cards: [card.cardId] }))?.[String(card.cardId)] || [];
@@ -101,7 +107,7 @@ export class SchedulerRouter {
         this.anki = new AnkiScheduler(plugin);
         this.local = new LocalScheduler(plugin);
     }
-    isLocal() { return this.plugin.settings.schedulerMode === "local"; }
+    isLocal() { return this.plugin.settings.schedulerMode !== "anki"; }
     active() { return this.isLocal() ? this.local : this.anki; }
     get enabled() { return this.active().enabled; }
     get canAnswer() { return this.active().canAnswer; }
@@ -119,4 +125,30 @@ export class SchedulerRouter {
     suspendNote(it) { return this.active().suspendNote(it); }
     suspendCard(cardId) { return this.active().suspendCard(cardId); }
     buryCard(cardId) { return this.active().buryCard?.(cardId) || null; }
+
+    async leechNoteKeys(lt, allowRpc = false) {
+        if (!lt || lt <= 0) return new Set();
+        if (this.isLocal()) {
+            const out = new Set();
+            for (const [cid, rec] of Object.entries(this.local.state.cards || {})) {
+                if (rec?.q !== -1 && Number(rec?.lapses) >= lt) {
+                    const idx = cid.lastIndexOf(":");
+                    if (idx > 0) out.add(cid.slice(0, idx));
+                }
+            }
+            return out;
+        }
+        return this.anki.leechNoteKeys(lt, allowRpc);
+    }
+
+    ghostOf(card) {
+        if (!this.isLocal() || !card?.cardId || !(Number(card.reps) > 0)) return null;
+        return ghostProgress(this.local.state.revlog, card.cardId, 3);
+    }
+
+    upcomingDue(days = 7) {
+        if (!this.isLocal()) return null;
+        const now = Date.now(), tr = this.plugin.tracker;
+        return computeUpcomingDue(this.local.state.cards, tr.businessMoment(now).valueOf(), tr.businessDay(now), days);
+    }
 }

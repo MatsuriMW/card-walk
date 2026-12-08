@@ -175,3 +175,48 @@ test("ReviewTracker.flush creates file, inserts after frontmatter, merges within
     const logLines = p._files.get(todayPath).content.split("\n").filter((l) => l.startsWith("- DONE "));
     assert.equal(logLines.length, 2);
 });
+
+test("ReviewTracker.goalTick and goalDone follow nautilus-spiral businessDay cutoff", () => {
+    const p = makePlugin();
+    p.app.plugins.plugins["nautilus-spiral"] = {
+        today: () => "2026-12-06",
+        settings: { dayCutoff: 4 },
+        journalPath: (m) => `NS/${m.format("YYYY-MM-DD")}.md`,
+    };
+    const tr = new ReviewTracker(p);
+    const earlyTs = new Date(2026, 11, 7, 3, 30).getTime();
+    const afterTs = new Date(2026, 11, 7, 5, 0).getTime();
+
+    tr.goalTick(earlyTs);
+    assert.equal(p.local.goalHist["2026-12-06"], 1);
+    assert.equal(tr.goalDone(earlyTs), 1);
+    assert.equal(tr.goalDone(afterTs), 0);
+
+    tr.goalTick(afterTs);
+    assert.equal(p.local.goalHist["2026-12-07"], 1);
+    assert.equal(tr.goalDone(afterTs), 1);
+});
+
+test("ReviewTracker.flush supports optional {recap} placeholder in reviewLogTemplate", async () => {
+    const p = makePlugin();
+    p.settings.reviewLogTemplate = "DONE {start}-{end} {n} ({detail}) {recap}";
+    const tr = new ReviewTracker(p);
+    const biz = tr.businessDay();
+    p.local.dayPlay = {
+        [biz]: { rescued: 2, milestones: 1, burned: 0, leechIds: ["c1"] },
+    };
+    const todayPath = `Daily/${biz}.md`;
+
+    tr.tick({ ms: 60_000 }, "answer", 3);
+    await tr.flush();
+    assert.match(p._files.get(todayPath).content, /Rescued 2 · Leveled 1 · Tamed 1/);
+
+    p.settings.gamifyEnabled = false;
+    tr.lastReview = null;
+    tr.tick({ ms: 60_000 }, "answer", 3);
+    await tr.flush();
+    const lines = p._files.get(todayPath).content.trim().split("\n");
+    assert.equal(lines.length, 2);
+    assert.doesNotMatch(lines[0], /Rescued 2/);
+    assert.match(lines[1], /Rescued 2/);
+});

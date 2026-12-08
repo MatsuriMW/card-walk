@@ -1,7 +1,12 @@
 import { Notice, PluginSettingTab, Setting } from "obsidian";
 import { parseCardTypes } from "./card-meta.js";
 import { isValidSubjectWeightsInput, isValidWeightsInput } from "./fsrs.js";
+import { FX_PACKS, SWIPE_MODES, isSwipeEnabled, normalizeFxPack, normalizeSwipeMode } from "./gamify.js";
+import { fxPackLabel, swipeModeLabel } from "./gamify-ui.js";
 import { t } from "./i18n.js";
+import { tutorEngineLabel, tutorProviderLabel } from "./tutor-chat.js";
+import { TUTOR_DEFAULTS, TUTOR_ENGINES, TUTOR_PROVIDERS, normalizeTutorEngine, normalizeTutorProvider } from "./tutor-llm.js";
+import { getTutorDelegator } from "./ui-shared.js";
 import { FX, fxVol } from "./fx.js";
 
 export class CWSettings extends PluginSettingTab {
@@ -25,23 +30,14 @@ export class CWSettings extends PluginSettingTab {
             return ta;
         };
 
-        new Setting(c).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
-        text(t("sRelayUrl"), t("sRelayUrlD"), "relayUrl");
-        new Setting(c).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
-            x.inputEl.type = "password";
-            x.setValue(String(s.relayToken || "")).onChange(async (v) => { s.relayToken = v; await save(); });
+        const isAnki = s.schedulerMode === "anki";
+        new Setting(c).setName(t("sSched")).setHeading();
+        new Setting(c).setName(t("sSchedMode")).setDesc(t("sSchedModeD")).addDropdown((dd) => {
+            dd.addOption("local", t("sSchedLocal")).addOption("anki", t("sSchedAnki")).setValue(isAnki ? "anki" : "local").onChange(async (v) => {
+                await p.setSchedulerMode(v);
+                this.display();
+            });
         });
-        new Setting(c).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => { p.local.name = v.trim() || p.local.name; p.saveLocal(); }));
-        const test = new Setting(c).setName(t("sTest"));
-        test.addButton((b) => b.setButtonText(t("sTest")).onClick(async () => {
-            const t0 = Date.now();
-            try {
-                await p.sync.relay.run([["PING"]]);
-                test.setDesc(t("sTestOk", { ms: Date.now() - t0 }));
-                p.sync.syncState = { connecting: true };
-                p.sync.poll();
-            } catch (e) { test.setDesc(t("sTestFail", { e: e.message || e })); }
-        }));
 
         new Setting(c).setName(t("sCards")).setHeading();
         text(t("sJournal"), t("sJournalD"), "journalFolder");
@@ -49,6 +45,20 @@ export class CWSettings extends PluginSettingTab {
         text(t("sPrivate"), t("sPrivateD"), "privateLinks");
         num(t("sCount"), "", "reviewCount");
         num(t("sGoal"), "", "reviewGoal");
+        new Setting(c).setName(t("sSimpleRating")).setDesc(t("sSimpleRatingD")).addToggle((x) => x.setValue(!!s.simpleRating).onChange(async (v) => {
+            s.simpleRating = v; await save(); p.views().forEach((vw) => vw.render());
+        }));
+        new Setting(c).setName(t("sSwipe")).setDesc(t("sSwipeD")).addDropdown((dd) => {
+            for (const m of SWIPE_MODES) dd.addOption(m, swipeModeLabel(m));
+            dd.setValue(normalizeSwipeMode(s.swipeGesture)).onChange(async (v) => {
+                s.swipeGesture = normalizeSwipeMode(v);
+                await save();
+                p.views().forEach((vw) => vw.contentEl.toggleClass("cw-swipe-on", isSwipeEnabled(s.swipeGesture, p.mobile)));
+            });
+        });
+        new Setting(c).setName(t("sGamepad")).setDesc(t("sGamepadD")).addToggle((x) => x.setValue(!!s.gamepadEnabled).onChange(async (v) => {
+            s.gamepadEnabled = v; await save(); p.views().forEach((vw) => vw.gamepad?.sync());
+        }));
         tog(t("sAutoOpen"), t("sAutoOpenD"), "autoOpen");
         const subjArea = area(t("sSubjects"), t("sSubjectsD"), "subjects", 6);
         let fillSubjBoost = () => {};
@@ -100,18 +110,7 @@ export class CWSettings extends PluginSettingTab {
         tog(t("sLangG"), t("sLangGD"), "langGuess");
         text(t("sKnow"), t("sKnowD"), "knowledgeFolders");
 
-        new Setting(c).setName(t("sSched")).setHeading();
-        new Setting(c).setName(t("sSchedMode")).setDesc(t("sSchedModeD")).addDropdown((dd) => {
-            dd.addOption("anki", t("sSchedAnki")).addOption("local", t("sSchedLocal")).setValue(s.schedulerMode || "anki").onChange(async (v) => {
-                s.schedulerMode = v;
-                if (v === "local") await p.scheduler.init();
-                await save();
-                p.views().forEach((vw) => vw.render());
-                this.display();
-            });
-        });
-
-        if (s.schedulerMode === "local") {
+        if (!isAnki) {
             new Setting(c).setName(t("sFsrsRet")).setDesc(t("sFsrsRetD")).addText((x) => x.setValue(String(s.fsrsRetention ?? 0.9)).onChange(async (v) => {
                 const n = parseFloat(v);
                 if (n >= 0.7 && n <= 0.97) { s.fsrsRetention = n; await save(); }
@@ -152,17 +151,33 @@ export class CWSettings extends PluginSettingTab {
                     finally { b.setDisabled(false); }
                 }));
             }
-            tog(t("sLog"), t("sLogD"), "reviewLog");
-            text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
         } else {
             new Setting(c).setName(t("sAnki")).setHeading();
             tog(t("sAnkiR"), t("sAnkiRD"), "ankiReview");
             text(t("sAnkiUrl"), "", "ankiUrl");
             tog(t("sDurChk"), t("sDurChkD"), "durationCheck");
             tog(t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
-            tog(t("sLog"), t("sLogD"), "reviewLog");
-            text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
+
+            new Setting(c).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
+            text(t("sRelayUrl"), t("sRelayUrlD"), "relayUrl");
+            new Setting(c).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
+                x.inputEl.type = "password";
+                x.setValue(String(s.relayToken || "")).onChange(async (v) => { s.relayToken = v; await save(); });
+            });
+            new Setting(c).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => { p.local.name = v.trim() || p.local.name; p.saveLocal(); }));
+            const test = new Setting(c).setName(t("sTest"));
+            test.addButton((b) => b.setButtonText(t("sTest")).onClick(async () => {
+                const t0 = Date.now();
+                try {
+                    await p.sync.relay.run([["PING"]]);
+                    test.setDesc(t("sTestOk", { ms: Date.now() - t0 }));
+                    p.sync.syncState = { connecting: true };
+                    p.sync.poll();
+                } catch (e) { test.setDesc(t("sTestFail", { e: e.message || e })); }
+            }));
         }
+        tog(t("sLog"), t("sLogD"), "reviewLog");
+        text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
 
         new Setting(c).setName(t("sFx")).setHeading();
         tog(t("sSound"), t("sSoundD"), "fxSound");
@@ -170,11 +185,63 @@ export class CWSettings extends PluginSettingTab {
         new Setting(c).setName(t("sVol")).setDesc(t("sVolD"))
             .addSlider((sl) => sl.setLimits(0, 100, 5).setValue(Number(s.fxVolume) || 0).setDynamicTooltip().onChange(async (v) => { s.fxVolume = v; await save(); }))
             .addButton((b) => b.setButtonText(t("sTry")).onClick(() => {
-                FX.reveal(fxVol(s));
-                setTimeout(() => FX.up(fxVol(s)), 600);
-                setTimeout(() => FX.down(fxVol(s)), 1500);
-                setTimeout(() => FX.erase(fxVol(s)), 2400);
+                const pack = s.gamifyEnabled ? normalizeFxPack(s.fxPack) : "classic", v = fxVol(s);
+                if (s.gamifyEnabled) {
+                    FX.preview(v, pack);
+                    if (s.fxAnim) FX.burst(b.buttonEl.getBoundingClientRect(), true, false, "good");
+                    return;
+                }
+                FX.reveal(v, pack);
+                setTimeout(() => FX.up(v, 0, pack), 600);
+                setTimeout(() => FX.down(v, pack), 1500);
+                setTimeout(() => FX.erase(v, pack), 2400);
             }));
+
+        new Setting(c).setName(t("sPlay")).setHeading();
+        new Setting(c).setName(t("sGamify")).setDesc(t("sGamifyD")).addToggle((x) => x.setValue(!!s.gamifyEnabled).onChange(async (v) => {
+            s.gamifyEnabled = v; await save(); p.views().forEach((vw) => vw.render()); this.display();
+        }));
+        if (s.gamifyEnabled) {
+            new Setting(c).setName(t("sFxPack")).setDesc(t("sFxPackD")).addDropdown((dd) => {
+                for (const pk of FX_PACKS) dd.addOption(pk, fxPackLabel(pk));
+                dd.setValue(normalizeFxPack(s.fxPack)).onChange(async (v) => { s.fxPack = normalizeFxPack(v); await save(); });
+            });
+            new Setting(c).setName(t("sRestPass")).setDesc(t("sRestPassD")).addToggle((x) => x.setValue(!!s.gamifyRestPass).onChange(async (v) => {
+                s.gamifyRestPass = v; await save(); p.views().forEach((vw) => vw.updateGoal());
+            }));
+            text(t("sInterludeFolder"), t("sInterludeFolderD"), "interludeFolder");
+            num(t("sInterludeEvery"), t("sInterludeEveryD"), "interludeEvery", 1);
+        }
+
+        new Setting(c).setName(t("sTutor")).setHeading();
+        const hasDeck = !!getTutorDelegator(p);
+        if (hasDeck) {
+            new Setting(c).setName(t("sTutorEngine")).setDesc(t("sTutorEngineD")).addDropdown((dd) => {
+                for (const eng of TUTOR_ENGINES) dd.addOption(eng, tutorEngineLabel(eng));
+                dd.setValue(normalizeTutorEngine(s.tutorEngine)).onChange(async (v) => {
+                    s.tutorEngine = normalizeTutorEngine(v); await save(); this.display(); p.views().forEach((vw) => vw.render());
+                });
+            });
+        } else {
+            new Setting(c).setName(t("sTutorEngine")).setDesc(t("sTutorNoDeckD"));
+        }
+        if (!hasDeck || normalizeTutorEngine(s.tutorEngine) !== "agent-deck") {
+            const prov = normalizeTutorProvider(s.tutorProvider);
+            new Setting(c).setName(t("sTutorProvider")).addDropdown((dd) => {
+                for (const pr of TUTOR_PROVIDERS) dd.addOption(pr, tutorProviderLabel(pr));
+                dd.setValue(prov).onChange(async (v) => { s.tutorProvider = normalizeTutorProvider(v); await save(); this.display(); });
+            });
+            new Setting(c).setName(t("sTutorBaseUrl")).setDesc(t("sTutorBaseUrlD")).addText((x) => {
+                x.setPlaceholder(TUTOR_DEFAULTS[prov].url).setValue(String(s.tutorBaseUrl || "")).onChange(async (v) => { s.tutorBaseUrl = v; await save(); });
+            });
+            new Setting(c).setName(t("sTutorModel")).setDesc(t("sTutorModelD")).addText((x) => {
+                x.setPlaceholder(TUTOR_DEFAULTS[prov].model).setValue(String(s.tutorModel || "")).onChange(async (v) => { s.tutorModel = v; await save(); });
+            });
+            new Setting(c).setName(t("sTutorApiKey")).setDesc(t("sTutorApiKeyD")).addText((x) => {
+                x.inputEl.type = "password";
+                x.setValue(String(s.tutorApiKey || "")).onChange(async (v) => { s.tutorApiKey = v; await save(); });
+            });
+        }
 
         new Setting(c).setName(t("sCog")).setHeading();
         const typeArea = area(t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);

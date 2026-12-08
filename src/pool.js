@@ -145,11 +145,12 @@ export class CardPool {
                 if (plain(text).length < 6 || (priv && priv.test(text))) return;
                 const ch = chain(b.s);
                 const links = [...new Set(collectBlockLinks(b.s, b.e).map((x) => x.split("/").pop().toLowerCase()))];
+                const ct = detectCardType(L, ch, typeRules);
                 targetBucket(kind).push({
                     kind, file: f, line: b.s, end: b.e, text,
                     lang: isLang(kind, b.s, b.e, text),
                     ctx: ctxOf(b.s), at: inInbox ? draftAt : born, links,
-                    type: detectCardType(L, ch, typeRules)?.name || null,
+                    type: ct?.name || null, typeTag: ct?.tag || null,
                 });
             };
             if (inInbox) {

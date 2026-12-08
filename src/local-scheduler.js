@@ -221,7 +221,7 @@ export class LocalScheduler {
         this.state.byDay[biz] = (this.state.byDay[biz] || 0) + 1;
         this.state.revlog.push([now, card.cardId, ease, Math.round(durSec * 1000), res.ivlDays, clean.q === 0 ? 1 : clamp(clean.q, 1, 3)]);
         this.scheduleSave();
-        return { label: res.isReview ? t("nextDays", { n: res.ivlDays }) : t("soon") };
+        return { label: res.isReview ? t("nextDays", { n: res.ivlDays }) : t("soon"), prevIvl: clean.ivl, nextIvl: res.isReview ? res.ivlDays : 0, prevLast: clean.last, prevQueue: clean.q };
     }
 
     async suspendNote(it) {
