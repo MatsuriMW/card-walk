@@ -1,6 +1,6 @@
 {
   "name": "card-walk",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Review #card flashcards and ==cloze== blocks with built-in FSRS-6 scheduling, AnkiConnect/Upstash sync, Socratic Tutor, and Cognitive Delta harvesting.",
   "type": "module",
   "main": "main.js",
