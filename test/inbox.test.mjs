@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS } from "../src/constants.js";
-import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "../src/inbox.js";
+import { deferDraft, dismissDraft, dismissMany, editDraft, keepPlainDraft, moveDraftToTutor, promoteBlockDirect, promoteDraft, queueTutorItem, replaceCardBlock, toggleTutorDone } from "../src/inbox.js";
 import { appendLine } from "../src/vault-edit.js";
 
 function makePlugin(fileContents = {}, opts = {}) {
@@ -64,15 +64,17 @@ test("promoteDraft aborts without creating missing journal, handles dedup, ancho
     const draftFile2 = p2._files.get("Card Inbox/2026-12-08.md").file;
     const draft2 = { file: draftFile2, line: 0, end: 0, text: draftLine, meta: { key: "abc" } };
 
-    const res = await promoteDraft(p2, draft2);
+    const res = await promoteDraft(p2, draft2, "2026-12-08");
     assert.equal(res.ok, true);
     assert.equal(p2.poolService.cache, null);
     assert.equal(p2._files.get("日记/2026_12_08.md").content, "# 今日\n\n- [[Redis]] 为什么用 ==HSETNX== #ct/correction\n\n## DONE\n- old");
     assert.equal(p2._files.get("Card Inbox/2026-12-08.md").content, "- another");
+    assert.equal(p2._files.get("Card Inbox/_promoted.md").content, "---\nprivate: true\n---\n\n- 2026-12-08 `abc` [[Redis]] · 日记/2026_12_07.md#L10\n");
 
     assert.equal(await res.undo(), true);
     assert.equal(p2._files.get("Card Inbox/2026-12-08.md").content, draftLine + "\n\n- another");
     assert.equal(p2._files.get("日记/2026_12_08.md").content, "# 今日\n\n## DONE\n- old");
+    assert.equal(p2._files.get("Card Inbox/_promoted.md").content, "---\nprivate: true\n---\n\n");
 
     // Duplicate guard
     const dupRes = await promoteDraft(
@@ -174,4 +176,66 @@ test("appendLine.undo trashes newly created empty files and aborts on concurrent
     await appendLine(p.app.vault, "Card Inbox/2026-12-10.md", "", "- draft 2", "");
     assert.equal(await r2.undo(), false, "aborts undo when file received concurrent edits");
     assert.equal(p._files.get("Card Inbox/2026-12-10.md").content, "- draft 1\n- draft 2\n");
+});
+
+test("promoteBlockDirect, editDraft, queueTutorItem, and replaceCardBlock support seamless capture-to-SRS loop", async () => {
+    const pMissing = makePlugin({});
+    const miss = await promoteBlockDirect(pMissing, "- 题目 #card <!-- cw:key=k0 -->");
+    assert.equal(miss.ok, false);
+    assert.equal(miss.reason, "noTarget");
+
+    const p = makePlugin({
+        "日记/2026_12_08.md": "# 今日\n\n## DONE\n- done",
+        "Card Inbox/2026-12-08.md": "- [[HTTP]] 旧草稿 ==A== #ct/term <!-- cw:key=d1 -->",
+        "Notes/Redis.md": "- 为什么用 HSETNX？ #ct/correction #card ^blk-top\n  - 原答案\n",
+        "Notes/Cloze.md": "- 用 ==HSETNX== 写入\n  - 补充 ^blk-end",
+    }, { settings: { inboxInsertBefore: "^##\\s+DONE" } });
+
+    // 1) promoteBlockDirect honors anchor, strips cw:, logs _promoted.md, guards dup, and undoes cleanly
+    const prom = await promoteBlockDirect(p, "- [[HTTP]] 幂等 ==不变== #ct/term <!-- cw:src=日记/2026_12_08.md#L1;key=p1 -->", { todayIso: "2026-12-08" });
+    assert.equal(prom.ok, true);
+    assert.equal(p._files.get("日记/2026_12_08.md").content, "# 今日\n\n- [[HTTP]] 幂等 ==不变== #ct/term\n\n## DONE\n- done");
+    assert.match(p._files.get("Card Inbox/_promoted.md").content, /`p1` \[\[HTTP\]\] · 日记\/2026_12_08\.md#L1/);
+    const dupProm = await promoteBlockDirect(p, "- [[HTTP]] 幂等 ==不变== #ct/term <!-- cw:key=p1 -->");
+    assert.equal(dupProm.reason, "dupTarget");
+    assert.equal(await prom.undo(), true);
+    assert.equal(p._files.get("日记/2026_12_08.md").content, "# 今日\n\n## DONE\n- done");
+    assert.equal(p._files.get("Card Inbox/_promoted.md").content, "---\nprivate: true\n---\n\n");
+
+    // 2) editDraft updates in place, has unchanged fast-path, and undoes cleanly
+    const draftFile = p._files.get("Card Inbox/2026-12-08.md").file;
+    const origDraft = { file: draftFile, line: 0, text: "- [[HTTP]] 旧草稿 ==A== #ct/term <!-- cw:key=d1 -->" };
+    const noOp = await editDraft(p, origDraft, origDraft.text);
+    assert.equal(noOp.unchanged, true);
+    const ed = await editDraft(p, origDraft, "- [[HTTP]] 新草稿 ==B== #ct/term <!-- cw:key=d1 -->");
+    assert.equal(ed.ok, true);
+    assert.equal(ed.unchanged, false);
+    assert.equal(p._files.get("Card Inbox/2026-12-08.md").content, "- [[HTTP]] 新草稿 ==B== #ct/term <!-- cw:key=d1 -->");
+    assert.equal(await ed.undo(), true);
+    assert.equal(p._files.get("Card Inbox/2026-12-08.md").content, origDraft.text);
+
+    // 3) queueTutorItem sanitizes cw metadata, deduplicates, and undoes
+    const qt = await queueTutorItem(p, { text: "- 什么是写时复制？ #card", src: "日记/2026_12_08.md#L2", reason: "a;b-->c", key: "q1", todayIso: "2026-12-08" });
+    assert.equal(qt.ok, true);
+    const qContent = p._files.get("Card Inbox/Tutor Queue.md").content;
+    assert.match(qContent, /^- \[ \] 什么是写时复制？ #ct\/tutor <!-- cw:src=日记\/2026_12_08\.md#L2;cool=2026-12-08;reason=a%3Bb->c;key=q1 -->\n$/);
+    const qtDup = await queueTutorItem(p, { text: "什么是写时复制？", key: "q1" });
+    assert.equal(qtDup.reason, "harvestDupKey");
+    const qtDupSum = await queueTutorItem(p, { text: "什么是写时复制？" });
+    assert.equal(qtDupSum.reason, "dupTarget");
+    assert.equal(await qt.undo(), true);
+    assert.equal(p._files.get("Card Inbox/Tutor Queue.md").content, "");
+
+    // 4) replaceCardBlock strips cw:, preserves line-0 and last-line ^block-id, and undoes
+    const rFile = p._files.get("Notes/Redis.md").file;
+    const rep0 = await replaceCardBlock(p, { file: rFile, line: 0, text: "- 为什么用 HSETNX？ #ct/correction #card ^blk-top\n  - 原答案" }, "- 为什么重发要用 HSETNX？ #ct/correction #card <!-- cw:src=x -->\n  - 新答案");
+    assert.equal(rep0.ok, true);
+    assert.equal(p._files.get("Notes/Redis.md").content, "- 为什么重发要用 HSETNX？ #ct/correction #card ^blk-top\n  - 新答案\n");
+    assert.equal(await rep0.undo(), true);
+    assert.equal(p._files.get("Notes/Redis.md").content, "- 为什么用 HSETNX？ #ct/correction #card ^blk-top\n  - 原答案\n");
+
+    const cFile = p._files.get("Notes/Cloze.md").file;
+    const repEnd = await replaceCardBlock(p, { file: cFile, line: 0, text: "- 用 ==HSETNX== 写入\n  - 补充 ^blk-end" }, "- 用 ==HSETNX== 防覆写\n  - 补充说明");
+    assert.equal(repEnd.ok, true);
+    assert.equal(p._files.get("Notes/Cloze.md").content, "- 用 ==HSETNX== 防覆写\n  - 补充说明 ^blk-end");
 });

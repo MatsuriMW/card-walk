@@ -1,17 +1,17 @@
 import { parseCwMeta, splitFenceSegments } from "./card-meta.js";
+import {
+    BELIEF_UPDATE_RE,
+    STOP_WORDS,
+    TASTE_CHECK_RE,
+    deltaKey,
+    findExistingCardMatch,
+    indexExistingCards,
+    matchCustomRule,
+    redactText,
+    tokenize,
+} from "./delta-rules.js";
 
 export const BTW_WEIGHT_BONUS = 15;
-
-const SECRET_PATTERNS = [
-    /(Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi,
-    /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
-    /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
-    /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-    /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-    /\bAKIA[0-9A-Z]{16}\b/g,
-    /((?:ANTHROPIC|OPENAI|DEEPSEEK|DASHSCOPE|OPENROUTER|GEMINI)_(?:API_KEY|AUTH_TOKEN)\s*[:=]\s*["']?)[^\s"'`]+/gi,
-    /((?:password|passwd|secret|token|api_?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{16,}/gi,
-];
 
 const SYSTEM_PREFIX_RE = /^(?:\[E2E-TEST-TMP\]|<SYSTEM_MESSAGE>|\[plan review\]|<task-notification>|<command-|<local-command|<system-reminder|# AGENTS\.md\b|<environment_context>|<INSTRUCTIONS>|<permissions|<user_instructions>)/i;
 const DSH_BTW_ZH_RE = /^你是专注解答旁问的独立专家。[\s\S]*?不要在回答中重复无关的主会话内容。\s*([\s\S]*)$/;
@@ -42,17 +42,19 @@ const BARE_Q_RE = /^(?:什么|啥|为什么|为啥|为何|怎么|如何|是)?(?:
 const ENG_CODE_RE = /(?:\b[\w.-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|swift|kt|rb|php|css|scss|html?|jsonc?|ya?ml|toml|lock|mdx?|sh|zsh|bash|sql|plist|xml|ini|cfg|conf|env|log|csv|txt|png|jpe?g|webp|gif|svg|pdf|mp4|mov)\b|https?\\?:\/\/|(?:^|[\s「（("'`])(?:~\/|\/(?:Users|home|etc|var|tmp|opt)\/|(?:src|test|scripts|docs|dist|build)\/[\w.-]+)|(?:^|\s)--[a-z][a-z0-9-]+|\b[a-z]{2,}[A-Z][a-z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\b|\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b|\b[A-Za-z_]\w*\([^)\n\u4e00-\u9fff]{0,40}\)|(?:^|[^\w-])(?:[\w-]+-(?:lint|arch|check|test|sync|build|deploy|hook|cli|mcp|skill|script|config|plugin|guard|modal|panel)|(?:lint|check|build|deploy|test|sync)-[a-z0-9-]+)\b)/;
 const ENG_OPS_RE = /(?:hook\s*误报|被拦截|报错|崩溃|不生效|没生效|不触发|触发.{1,28}了吗|仍未开启|未开启|尚未实现|还没做到|支不支持|不支持吗|兼容吗|在哪(?:里|儿)?同步|什么功能[，,]?在哪里|哪个文件|哪一行|什么项目提供|哪个插件|我(?:的)?电脑[上里]|本地(?:环境|配置|仓库|路径)|(?:改动|修改|重构|审查|提交|升级|合并).{0,12}(?:之后|后|完).{0,16}(?:变得怎么样|怎么样了|有什么变化|干了些什么)|不知道它?(?:到底)?(?:干了|做了)些?什么|结合现在(?:的)?实现|哪些已经能用|最少还要补什么|具体要怎么交接|怎么(?:配置|安装|部署|启动|排查|修|改)|如何修复)/i;
 const CONTEXT_Q_RE = /(?:^(?:这人|这个人|他|她|对方|楼主|评论区|上面这(?:句|段)).{0,16}(?:想要|说|指|问|表达|意思)|这(?:个|张|条|段|幅)?(?:表情包|梗图|截图|图片|照片|视频|音频|报错|日志|警告|链接|帖子|评论|消息|邮件|报错信息)是什么(?:意思)?)/;
-const DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|主包|体积红线|计时漏判|仅约\s*\d+\s*KB|插件配置|环境变量|硬编码路径|发版前|检查清单|版本号|双目标构建|脱敏校验|不可共享|绕法|快捷键|Windows\s*runner|POSIX\s*路径|path\.resolve|默认展开|折叠的空栏|点击.{0,8}按钮|设置\s*[→>])/i;
+export const DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|主包|体积红线|计时漏判|仅约\s*\d+\s*KB|插件配置|环境变量|硬编码路径|发版前|检查清单|版本号|双目标构建|脱敏校验|不可共享|绕法|快捷键|Windows\s*runner|POSIX\s*路径|path\.resolve|默认展开|折叠的空栏|点击.{0,8}按钮|设置\s*[→>])/i;
 
-const TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
-const VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
+export const TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
+export const VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
 const DIGEST_HEAD_RE = /^\s*-\s+昨天的问题[｜|](.*)$/;
-const DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
+export const DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
 const INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
-const STOP_WORDS = new Set(["the", "and", "for", "with", "that", "this", "what", "why", "how", "does", "are", "was", "from", "into", "is", "it", "to", "of", "in", "on", "or", "an", "as", "by", "be"]);
 
 const AI_HEAD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)*(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?🤖(?:\s|$)/i;
 const AI_ROUND_RE = /^\s*(?:[-*+]|\d+[.)])\s+第\d+轮[：:]\s*\*\*任务\*\*[：:]\s*([\s\S]*?)(?:[；;]\s*\*\*结论\*\*[：:]\s*([\s\S]*?))?(?:\s*<!--[\s\S]*?-->)?\s*$/;
+const BTW_LOG_RE = /^\s*(?:[-*+]|\d+[.)])\s+💡\s*(?:旁问|Side Q)[：:]/;
+const EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|(?:术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:])/;
+const CARD_OR_CLOZE_RE = /==[^=\n]+==|(?:^|\s)#card(?:\s|$)/;
 
 export function unwrapPromptWrappers(raw) {
     const s = String(raw || ""), m = s.match(/<(?:user_message|user_query|USER_REQUEST)>\s*([\s\S]*?)\s*<\/(?:user_message|user_query|USER_REQUEST)>/i);
@@ -75,24 +77,7 @@ export function parseBtwInput(raw) {
     return lm ? { isBtw: true, text: String(lm[1] || "").trim(), origin: "slash-btw" } : { isBtw: false, text: cleaned, origin: "" };
 }
 
-export function redactText(text, maxLen = 800) {
-    let out = String(text ?? "");
-    for (const re of SECRET_PATTERNS) out = out.replace(re, (m, p) => (p ? `${p}[REDACTED]` : "[REDACTED]"));
-    out = out.trim();
-    return out.length > maxLen ? `${out.slice(0, maxLen - 3)}...` : out;
-}
-
-export function deltaKey(seed) {
-    const s = String(seed || "");
-    const h32 = (init) => {
-        let h = init;
-        for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-        return (h >>> 0).toString(16).padStart(8, "0");
-    };
-    return (h32(0x811c9dc5) + h32(0x9e3779b1)).slice(0, 12);
-}
-
-function stripPrefixes(line) {
+export function stripPrefixes(line) {
     return String(line || "").split(/\r?\n/, 1)[0].trim()
         .replace(/^(?:[-*+]\s+)?(?:\d+[.)]\s+)?/, "")
         .replace(/^(?:\[[ xX]\]\s+)?(?:(?:TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)?/i, "")
@@ -100,17 +85,21 @@ function stripPrefixes(line) {
         .replace(/\s+\^[\w-]+$/, "").trim();
 }
 
+function extractConceptHint(text, probe, unquoted) {
+    const hm = CONCEPT_HINT_RE.exec(probe) || CONCEPT_HINT_RE.exec(unquoted);
+    const qm = !hm ? QUOTED_CONCEPT_RE.exec(text) : null;
+    const lm = !hm && !qm ? (CONCEPT_LEAD_HINT_RE.exec(text) || CONCEPT_LEAD_HINT_RE.exec(probe) || CONCEPT_LEAD_HINT_RE.exec(unquoted)) : null;
+    const m = hm || qm || lm;
+    if (!m) return "";
+    let q = m[1].trim().replace(/^[-*+\s「"'`]+/, "").replace(lm ? /^(?:这个|那个|所谓|关于)\s*/i : /^(?:请问|另外|所以|那|这个|那个|帮我看看|关于|你(?:刚才|刚刚)?说的(?:这个|那个)?)\s*/i, "").replace(/[`"'」]+$/g, "").trim();
+    if (lm) q = q.replace(/(?:的?(?:概念|原理|机制|作用)|[呢呀啊吗])+$/, "").trim();
+    return q.length >= 2 && q.length <= 36 ? q : "";
+}
+
 function pickQueryHint(text, hasConcept, probe, unquoted) {
     if (hasConcept) {
-        const hm = CONCEPT_HINT_RE.exec(probe) || CONCEPT_HINT_RE.exec(unquoted);
-        const qm = !hm ? QUOTED_CONCEPT_RE.exec(text) : null;
-        const lm = !hm && !qm ? (CONCEPT_LEAD_HINT_RE.exec(text) || CONCEPT_LEAD_HINT_RE.exec(probe) || CONCEPT_LEAD_HINT_RE.exec(unquoted)) : null;
-        const m = hm || qm || lm;
-        if (m) {
-            let q = m[1].trim().replace(/^[-*+\s「"'`]+/, "").replace(lm ? /^(?:这个|那个|所谓|关于)\s*/i : /^(?:请问|另外|所以|那|这个|那个|帮我看看|关于|你(?:刚才|刚刚)?说的(?:这个|那个)?)\s*/i, "").replace(/[`"'」]+$/g, "").trim();
-            if (lm) q = q.replace(/(?:的?(?:概念|原理|机制|作用)|[呢呀啊吗])+$/, "").trim();
-            if (q.length >= 2 && q.length <= 36) return q;
-        }
+        const q = extractConceptHint(text, probe, unquoted);
+        if (q) return q;
     }
     const linkM = /\[\[([^\]|#\n]+)(?:[|#][^\]]*)?\]\]/.exec(text);
     if (linkM && !/^\d{4}[-_]\d{2}[-_]\d{2}$/.test(linkM[1].trim())) return linkM[1].trim().split("/").pop();
@@ -146,29 +135,44 @@ function splitTopClauses(text) {
     return out;
 }
 
-export function classifyQuestion(rawText, { mode = "transcript", isBtw = false, isSideQuestion = false } = {}) {
+export function classifyQuestion(rawText, { mode = "transcript", isBtw = false, isSideQuestion = false, customRules = null } = {}) {
     const parsed = parseBtwInput(rawText), effBtw = Boolean(isBtw || isSideQuestion || parsed.isBtw);
     const text = parsed.text.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    const ig = customRules?.ignore || [], tr = customRules?.triggers || [];
     if (text.replace(/\s+/g, "").length < 4 || SYSTEM_PREFIX_RE.test(text) || (effBtw && TRIVIAL_ACK_RE.test(text))) return null;
+    if (ig.length && matchCustomRule(text, ig)) return null;
     const clauses = splitTopClauses(text);
-    if (!effBtw && mode === "journal" && (text.length > 80 || JOURNAL_META_RE.test(text))) return null;
+    const wholeCustom = tr.length ? matchCustomRule(text, tr) : null;
+    const jLimit = wholeCustom ? 240 : (BELIEF_UPDATE_RE.test(text) || TASTE_CHECK_RE.test(text)) ? 140 : 80;
+    if (!effBtw && mode === "journal" && (text.length > jLimit || JOURNAL_META_RE.test(text))) return null;
     if (!effBtw && mode !== "journal") {
         const firstClean = cleanClause(clauses[0] || ""), firstUnq = stripQuotes(firstClean);
         const firstIsQ = (CONCEPT_Q_RE.test(firstUnq) || CONFUSE_Q_RE.test(firstUnq)) && !isEngDetail(firstClean) && !DOC_WRAPPER_RE.test(firstClean);
         const bullets = (text.match(/(?:^|\s)-\s+|\n\s*(?:\*|\+|\d+[.)])\s+/g) || []).length;
-        if (!firstIsQ && ((text.length > 36 && DOC_WRAPPER_RE.test(text.slice(0, 140))) || text.length > 1200 || (/^[「“]/.test(text) && text.length > 120) || (bullets >= 2 && text.length > 160))) return null;
+        if (!firstIsQ && !wholeCustom && ((text.length > 36 && DOC_WRAPPER_RE.test(text.slice(0, 140))) || text.length > 1200 || (/^[「“]/.test(text) && text.length > 120) || (bullets >= 2 && text.length > 160))) return null;
     }
     const qClauses = [], plainBtwClauses = [];
+    let customTag = "", hasCustom = false;
     for (const rawC of clauses) {
         if (!effBtw && clauses.length >= 4 && text.length > 260 && (/^[「“>#]/.test(rawC) || /\s-\s+/.test(rawC))) break;
         const c = cleanClause(rawC), unq = stripQuotes(c);
+        if (ig.length && matchCustomRule(c, ig)) continue;
+        const cCustom = tr.length ? matchCustomRule(c, tr) : null;
+        if (cCustom && c.replace(/\s+/g, "").length >= 2) {
+            hasCustom = true;
+            if (!customTag && cCustom.typeTag) customTag = cCustom.typeTag;
+            qClauses.push(c);
+            continue;
+        }
         if (c.replace(/\s+/g, "").length < 4 || TRIVIAL_ACK_RE.test(c) || BARE_Q_RE.test(c)) continue;
         if (/^[「“『]/.test(c) && unq.replace(/[?？。！!，,\s]/g, "").length < 2) continue;
-        if ((!effBtw && (clauses.length >= 3 || text.length > 140) && RHETORICAL_LEAD_RE.test(c)) || isEngDetail(c)) continue;
+        const cBelief = BELIEF_UPDATE_RE.test(unq), cTaste = TASTE_CHECK_RE.test(unq);
+        const hardEng = ENG_OPS_RE.test(c) || CONTEXT_Q_RE.test(c) || /https?\\?:\/\/|(?:^|[\s「（("'`])(?:~\/|\/(?:Users|home|etc|var|tmp|opt)\/)/.test(c);
+        if ((!effBtw && (clauses.length >= 3 || text.length > 140) && RHETORICAL_LEAD_RE.test(c)) || ((cBelief || cTaste) ? hardEng : isEngDetail(c))) continue;
         const cConcept = CONCEPT_Q_RE.test(unq), cConfuse = CONFUSE_Q_RE.test(unq), cContrast = CONTRAST_Q_RE.test(unq), cHypo = HYPOTHESIS_Q_RE.test(unq);
         if (TASK_CLAUSE_RE.test(unq) && !cConcept && !cConfuse) continue;
         if (WORK_STATUS_RE.test(unq) && !cConcept && !cConfuse && !/改之前和改之后|还有人用吗|有什么(?:区别|变化)/.test(unq)) continue;
-        if (cConcept || cConfuse || cContrast || cHypo) qClauses.push(c);
+        if (cConcept || cConfuse || cContrast || cHypo || cBelief || cTaste) qClauses.push(c);
         else if (effBtw && !TASK_CLAUSE_RE.test(unq)) plainBtwClauses.push(c);
     }
     const kept = qClauses.length ? qClauses : (effBtw ? plainBtwClauses : []);
@@ -176,11 +180,14 @@ export function classifyQuestion(rawText, { mode = "transcript", isBtw = false, 
     const finalText = kept.reduce((acc, cur) => (acc ? (/[。！？；：]$/.test(acc) ? `${acc}${cur}` : `${acc} ${cur}`) : cur), "");
     const unquoted = stripQuotes(finalText), probe = unquoted.slice(0, 600);
     const hasConcept = CONCEPT_Q_RE.test(unquoted), hasConfuse = CONFUSE_Q_RE.test(unquoted), hasContrast = CONTRAST_Q_RE.test(unquoted), hasHypo = HYPOTHESIS_Q_RE.test(unquoted);
-    if (!effBtw && mode === "journal" && /[；;。)）]$/.test(finalText) && !/[?？]/.test(finalText) && !JOURNAL_END_Q_RE.test(unquoted) && !/^(?:为什么|为啥|为何|没看懂|看不懂|不太懂|解释一下|讲讲|介绍一下)/.test(unquoted)) return null;
-    const reasons = [effBtw && "btw", hasConcept && "concept", hasConfuse && "confuse", hasContrast && "contrast", hasHypo && "hypothesis"].filter(Boolean);
-    const isP0 = hasConcept || hasConfuse, baseScore = isP0 ? 80 : (hasContrast || hasHypo ? 60 : 45);
-    const suggestedType = /(?:原以为|误以为|原来不是|不是.{1,16}而是)/.test(probe) ? "#ct/correction" : (hasContrast ? "#ct/contrast" : "#ct/term");
-    return { tier: isP0 ? "P0" : "P1", baseScore, score: baseScore + (effBtw ? BTW_WEIGHT_BONUS : 0), isBtw: effBtw, reasons, queryHint: pickQueryHint(finalText, hasConcept, probe, unquoted), suggestedType, text: finalText };
+    const hasBelief = BELIEF_UPDATE_RE.test(unquoted), hasTaste = TASTE_CHECK_RE.test(unquoted);
+    if (!effBtw && mode === "journal" && /[；;。)）]$/.test(finalText) && !/[?？]/.test(finalText) && !JOURNAL_END_Q_RE.test(unquoted) && !hasBelief && !hasTaste && !hasCustom && !/^(?:为什么|为啥|为何|没看懂|看不懂|不太懂|解释一下|讲讲|介绍一下)/.test(unquoted)) return null;
+    const reasons = [effBtw && "btw", hasCustom && "custom", hasConcept && "concept", hasConfuse && "confuse", hasBelief && "belief", hasTaste && "taste", hasContrast && "contrast", hasHypo && "hypothesis"].filter(Boolean);
+    const isP0 = hasConcept || hasConfuse || hasBelief || hasCustom;
+    const baseScore = hasCustom ? 85 : (hasConcept || hasConfuse) ? 80 : hasBelief ? 75 : hasTaste ? 70 : (hasContrast || hasHypo) ? 60 : 45;
+    const suggestedType = customTag || (hasBelief || /(?:原以为|误以为|原来不是|不是.{1,16}而是)/.test(probe) ? "#ct/correction" : hasTaste ? "#ct/check" : hasContrast ? "#ct/contrast" : "#ct/term");
+    const conceptHint = hasConcept ? extractConceptHint(finalText, probe, unquoted) : "";
+    return { tier: isP0 ? "P0" : "P1", baseScore, score: baseScore + (effBtw ? BTW_WEIGHT_BONUS : 0), isBtw: effBtw, reasons, conceptHint, queryHint: pickQueryHint(finalText, hasConcept, probe, unquoted), suggestedType, text: finalText };
 }
 
 function safeLineSrc(relPath, lineStr, lineNo) {
@@ -188,13 +195,33 @@ function safeLineSrc(relPath, lineStr, lineNo) {
     return (bm && !INTERNAL_ID_RE.test(bm[1])) ? `${relPath}#^${bm[1]}` : `${relPath}#L${lineNo}`;
 }
 
-export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false } = {}) {
+export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, privateRe = null, customRules = null } = {}) {
     const content = String(raw || "");
     if (/^---\r?\n[\s\S]*?\bprivate\s*:\s*true\b[\s\S]*?\r?\n---/.test(content)) return [];
-    const lines = content.split(/\r?\n/), out = [];
+    const lines = content.split(/\r?\n/), out = [], ig = customRules?.ignore || [];
     const outOfRange = (d) => (startDate && d < startDate) || (endDate && d > endDate);
-    let fence = null, inLayout = false, aiIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
+    let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
     const indentOf = (l) => (l.match(/^\s*/)?.[0] || "").replace(/\t/g, "    ").length;
+    const collectAnswer = (startIdx, baseIndent, { stopOnMarkers = false } = {}) => {
+        const ans = [];
+        let k = startIdx + 1, subFence = null, hasPriv = false;
+        while (k < lines.length) {
+            const nl = lines[k], nfm = /^\s*(`{3,}|~{3,})/.exec(nl);
+            if (nfm) {
+                if (subFence === null) subFence = nfm[1][0];
+                else if (subFence === nfm[1][0]) subFence = null;
+                k++; continue;
+            }
+            if (!nl.trim()) { k++; continue; }
+            if (subFence === null && indentOf(nl) <= baseIndent) break;
+            if (subFence === null && (AI_HEAD_RE.test(nl) || (stopOnMarkers && (EXPLICIT_CHILD_RE.test(nl) || CARD_OR_CLOZE_RE.test(nl))))) break;
+            if (privateRe && privateRe.test(nl)) hasPriv = true;
+            if (subFence === null && BTW_LOG_RE.test(nl)) { k++; continue; }
+            ans.push(subFence === null ? nl.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim() : nl.trimEnd());
+            k++;
+        }
+        return { answer: ans.filter(Boolean).join("\n"), hasPriv, endIdx: k - 1 };
+    };
     const push = (seed, line, ln, d, obj) => out.push({
         key: deltaKey(seed), projects: [], seen: 1, src: safeLineSrc(relPath, line, ln), date: d, answer: "", prevAsk: "", ...obj,
     });
@@ -204,17 +231,22 @@ export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "
         if (fm) { if (fence === null) fence = fm[1][0]; else if (fence === fm[1][0]) fence = null; continue; }
         if (fence !== null) continue;
         if (/<!--\s*agent-deck:layout:start\s*-->/i.test(line)) { inLayout = true; continue; }
-        if (/<!--\s*agent-deck:layout:end\s*-->/i.test(line)) { inLayout = false; aiIndent = -1; continue; }
+        if (/<!--\s*agent-deck:layout:end\s*-->/i.test(line)) { inLayout = false; aiIndent = -1; privIndent = -1; continue; }
         if (inLayout && !includeAiRounds) continue;
 
         const isList = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), w = indentOf(line);
+        if (privIndent >= 0) {
+            if (!line.trim() || w > privIndent) continue;
+            privIndent = -1;
+        }
+        if (privateRe && isList && privateRe.test(line)) { privIndent = w; continue; }
         if (aiIndent >= 0) {
             if (isList && w > aiIndent) {
                 if (includeAiRounds && !outOfRange(fileDate)) {
-                    const rm = AI_ROUND_RE.exec(line), cls = rm && classifyQuestion(rm[1], { mode: "transcript" });
+                    const rm = AI_ROUND_RE.exec(line), cls = rm && classifyQuestion(rm[1], { mode: "transcript", customRules });
                     if (cls) push(`ai\n${relPath}\n${cls.text}`, line, i + 1, fileDate, {
                         tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
-                        source: "journal:ai-round", reasons: cls.reasons, query: cls.queryHint,
+                        source: "journal:ai-round", reasons: cls.reasons, conceptHint: cls.conceptHint, query: cls.queryHint,
                         text: redactText(cls.text, 600), answer: redactText(rm[2] || "", 400), suggestedType: cls.suggestedType,
                     });
                 }
@@ -239,42 +271,46 @@ export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "
         if (digestMode && isList && w > digestIndent) {
             const wantDate = digestOrigin || fileDate;
             if (!outOfRange(wantDate)) {
-                const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim(), ans = [];
-                let k = i + 1;
-                while (k < lines.length && (!lines[k].trim() || indentOf(lines[k]) > w)) {
-                    if (lines[k].trim()) ans.push(lines[k].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim());
-                    k++;
-                }
-                if (qText.length >= 4) push(`digest\n${relPath}\n${qText}`, line, i + 1, wantDate, {
+                const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
+                const sub = collectAnswer(i, w);
+                if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest\n${relPath}\n${qText}`, line, i + 1, wantDate, {
                     tier: "P0", baseScore: 90, score: 90, isBtw: false, source: "journal:digest", reasons: ["digest"],
-                    query: pickQueryHint(qText, false, qText, qText), text: redactText(qText, 600), answer: redactText(ans.join("\n"), 400), suggestedType: "#ct/term",
+                    query: pickQueryHint(qText, false, qText, qText), text: redactText(qText, 600), answer: redactText(sub.answer, 400), suggestedType: "#ct/term",
                 });
-                i = k - 1;
+                i = sub.endIdx;
             }
             continue;
         }
 
         if (outOfRange(fileDate) || !isList) continue;
         if (AI_HEAD_RE.test(line)) { aiIndent = w; continue; }
-        if (/==[^=\n]+==|(?:^|\s)#card(?:\s|$)/.test(line)) continue;
+        if (CARD_OR_CLOZE_RE.test(line) || BTW_LOG_RE.test(line)) continue;
 
         const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body);
         const isQMark = /^\s*(?:[-*+]|\d+[.)])\s+❓(?:\s|$)/.test(line), isAns = /^\s*(?:[-*+]|\d+[.)])\s+✍️\s*答[：:]/.test(line);
         if (termM || verifyM || isQMark || isAns) {
+            if (ig.length && matchCustomRule(body, ig)) continue;
             const baseScore = isAns ? 65 : 100;
-            push(`marker\n${relPath}\n${body}`, line, i + 1, fileDate, {
+            const sub = collectAnswer(i, w, { stopOnMarkers: true });
+            if (!sub.hasPriv) push(`marker\n${relPath}\n${body}`, line, i + 1, fileDate, {
                 tier: isAns ? "P1" : "P0", baseScore, score: baseScore, isBtw: false, source: "journal:marker",
                 reasons: [termM ? "termFix" : verifyM ? "verify" : isQMark ? "qMark" : "userAns"],
                 query: termM ? termM[1].trim() : pickQueryHint(body, false, body, body),
-                text: redactText(body, 600), suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term",
+                text: redactText(body, 600), answer: redactText(sub.answer, 400), suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term",
             });
+            i = sub.endIdx;
             continue;
         }
-        const cls = classifyQuestion(body, { mode: "journal" });
-        if (cls) push(`jq\n${relPath}\n${cls.text}`, line, i + 1, fileDate, {
-            tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
-            source: "journal:question", reasons: cls.reasons, query: cls.queryHint, text: redactText(cls.text, 600), suggestedType: cls.suggestedType,
-        });
+        const cls = classifyQuestion(body, { mode: "journal", customRules });
+        if (cls) {
+            const sub = collectAnswer(i, w, { stopOnMarkers: true });
+            if (!sub.hasPriv) push(`jq\n${relPath}\n${cls.text}`, line, i + 1, fileDate, {
+                tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
+                source: "journal:question", reasons: cls.reasons, conceptHint: cls.conceptHint, query: cls.queryHint,
+                text: redactText(cls.text, 600), answer: redactText(sub.answer, 400), suggestedType: cls.suggestedType,
+            });
+            i = sub.endIdx;
+        }
     }
     return out;
 }
@@ -317,27 +353,13 @@ export function parsePendingKeys(raw) {
     return out;
 }
 
-function tokenize(text) {
-    const out = new Set(), s = String(text || "").toLowerCase();
-    for (const m of s.matchAll(/\b[a-z0-9_+-]{2,24}\b/g)) if (!STOP_WORDS.has(m[0]) && !/^\d+$/.test(m[0])) out.add(m[0]);
-    const cjk = s.replace(/[^\u4e00-\u9fff]/g, "");
-    for (let i = 0; i + 1 < cjk.length; i++) out.add(cjk.slice(i, i + 2));
-    return out;
-}
-
-function jaccard(a, b) {
-    if (!a.size || !b.size) return 0;
-    let inter = 0;
-    for (const x of a) if (b.has(x)) inter++;
-    return inter / (a.size + b.size - inter);
-}
-
-export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), pendingKeys = new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
-    let skippedDismissed = 0, skippedPending = 0;
+export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), pendingKeys = new Set(), promotedKeys = new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
+    let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0;
     const filtered = [];
     for (const it of rawItems || []) {
         if (!it?.key) continue;
         if (dismissedKeys.has(it.key)) { skippedDismissed++; continue; }
+        if (promotedKeys.has(it.key)) { skippedPromoted++; continue; }
         if (pendingKeys.has(it.key)) { skippedPending++; continue; }
         filtered.push({ ...it, _tok: tokenize(it.text), _dates: new Set(it.date ? [it.date] : []) });
     }
@@ -345,7 +367,13 @@ export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), p
     filtered.sort(cmp);
     const deduped = [];
     for (const it of filtered) {
-        const dup = deduped.find((ex) => ex.key === it.key || (it._tok.size >= 2 && jaccard(it._tok, ex._tok) >= 0.65));
+        const dup = deduped.find((ex) => {
+            if (ex.key === it.key) return true;
+            if (it._tok.size < 2 || !ex._tok.size) return false;
+            let inter = 0;
+            for (const t of it._tok) if (ex._tok.has(t)) inter++;
+            return inter / (it._tok.size + ex._tok.size - inter) >= 0.65;
+        });
         if (!dup) { deduped.push(it); continue; }
         dup.isBtw = Boolean(dup.isBtw || it.isBtw);
         for (const r of it.reasons || []) if (!dup.reasons.includes(r)) dup.reasons.push(r);
@@ -363,80 +391,21 @@ export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), p
     const p2 = deduped.filter((c) => c.tier === "P2"), primary = deduped.filter((c) => c.tier !== "P2");
     const dreamSlots = Math.min(dreamQuota, p2.length, maxCandidates);
     const picked = [...primary.slice(0, Math.max(0, maxCandidates - dreamSlots)), ...p2.slice(0, dreamSlots)];
-    const cardLows = picked.length && existingCards.length ? existingCards.map((card) => ({ card, low: String(card.text || "").toLowerCase() })) : [];
+    const indexed = picked.length && existingCards.length ? indexExistingCards(existingCards) : [];
     const clean = picked.map(({ _tok, _dates, ...c }) => {
-        const qLow = String(c.query || "").trim().toLowerCase();
-        const hit = qLow.length >= 2 ? cardLows.find((x) => x.low.includes(qLow))?.card : null;
-        const existingCardRef = hit ? `${hit.file.path}#L${hit.line + 1}` : "";
-        return { ...c, hasCard: !!existingCardRef, existingCardRef };
+        const hit = indexed.length ? findExistingCardMatch(c, _tok, indexed) : null;
+        return { ...c, hasCard: !!hit, existingCardRef: hit ? hit.ref : "", existingCardText: hit ? hit.card.text : "", existingCardMatch: hit ? hit.matchKind : "" };
     });
-    return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPending } };
+    return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending } };
 }
 
-export const sanitizeCwVal = (s) => String(s || "").replace(/-->/g, "->").replace(/[\r\n]+/g, " ").trim().replace(/;/g, "%3B");
+export {
+    BELIEF_UPDATE_RE, TASTE_CHECK_RE, buildCustomRuleSet, countRecentEntries, deltaKey, extractPastedChatCandidates,
+    findExistingCardMatch, indexExistingCards, matchCustomRule, parseCustomRules, parseDeltaLogEntries, redactText,
+} from "./delta-rules.js";
 
-export function buildCwComment({ src = "", cool = "", seen = 1, reason = "", key = "" } = {}) {
-    const parts = [src && `src=${sanitizeCwVal(src)}`, seen > 1 && `seen=${seen}`, cool && `cool=${sanitizeCwVal(cool)}`, reason && `reason=${sanitizeCwVal(reason)}`, key && `key=${sanitizeCwVal(key)}`].filter(Boolean);
-    return parts.length ? `<!-- cw:${parts.join(";")} -->` : "";
-}
-
-export function buildTemplateDraft(cand, { coolIso = "", style = "card", typeTag = "", reasonLabel = "" } = {}) {
-    const tag = /^#ct\/[a-z0-9-]+$/i.test(typeTag) ? typeTag.toLowerCase() : (cand.suggestedType || "#ct/term");
-    const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-    const topic = (cand.query || cand.text || "").replace(/\s+/g, " ").trim().slice(0, 48);
-    const linkPrefix = cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : (topic && !topic.includes("[[") ? `[[${topic}]] ` : "");
-    const q = String(cand.text || "").replace(/\s+/g, " ").trim(), ans = String(cand.answer || "").replace(/\r\n/g, "\n").trim();
-    if (style === "cloze") {
-        const ansOne = (ans.split("\n")[0] || topic || "核心要点").replace(/==/g, "").slice(0, 120);
-        return `- ${linkPrefix}${q}：==${ansOne}== ${tag}${cw ? " " + cw : ""}`;
-    }
-    const bodyLine = ans ? ans.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ") : "（待补充核心答案）";
-    return `- ${linkPrefix}${q} ${tag} #card${cw ? " " + cw : ""}\n  - ${bodyLine}`;
-}
-
-export function buildTutorQueueLine(cand, { todayIso = "", reasonLabel = "" } = {}) {
-    const cw = buildCwComment({ src: cand.src, cool: todayIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-    const summary = String(cand.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
-    return `- [ ] ${cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : ""}${summary} #ct/tutor${cw ? " " + cw : ""}`;
-}
-
-export function buildDeltaCardPrompt(cand, { langCode = "zh", coolIso = "" } = {}) {
-    const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: cand.isBtw ? "/btw" : "", key: cand.key });
-    const zh = langCode === "zh";
-    return [
-        zh ? "请把下面的提问与回答改写成 1 张原子化 Obsidian 闪卡（纯 Markdown 列表，不要代码块包裹）："
-            : "Rewrite the Q&A below into 1 atomic Obsidian flashcard (plain Markdown list, no code fence):",
-        zh ? "- 问答卡格式：`- 题目 #ct/term #card` 换行 `  - 答案`（`#ct/*` 必须在 `#card` 之前，可选 `#ct/term | #ct/contrast | #ct/correction | #ct/check`）"
-            : "- Q&A: `- Question #ct/term #card` then `  - Answer` (`#ct/*` MUST precede `#card`)",
-        zh ? "- 或挖空卡格式：`- 命题里挖出 1-2 个 ==关键概念== #ct/term`" : "- Or cloze: `- Statement with ==key concept== #ct/term`",
-        zh ? `- 保留真实概念双链 \`[[概念]]\`，并在第一行末尾附上：\`${cw}\`` : `- Keep relevant \`[[Concept]]\` wikilinks and append on line 1: \`${cw}\``,
-        `${zh ? "提问" : "Question"}：${cand.text}`,
-        cand.prevAsk ? `${zh ? "前文追问" : "Prior turn"}：${cand.prevAsk}` : "",
-        cand.answer ? `${zh ? "参考回答" : "Answer context"}：${cand.answer}` : "",
-    ].filter(Boolean).join("\n");
-}
-
-export function buildBatchDeltaPrompt(cands, { langCode = "zh", todayIso = "", coolIso = "", inboxFolder = "Card Inbox" } = {}) {
-    const list = (cands || []).slice(0, 8).map((c, idx) =>
-        `${idx + 1}. [${c.isBtw ? "/btw · " : ""}${c.tier}] (${c.src}) ${c.text}${c.answer ? `\n   Ans: ${c.answer.slice(0, 180)}` : ""}`).join("\n");
-    return langCode === "zh"
-        ? `请按 Cognitive Delta 4 桶规则分流以下近期提问（重点关注 \`/btw\` 旁问），严格控制在 1-2 张 SRS 草稿并写入 \`${inboxFolder}/${todayIso}.md\`（#ct/* 在 #card 前，附 \`<!-- cw:src=...;cool=${coolIso};key=... -->\`），概念心智模型写入 \`${inboxFolder}/Tutor Queue.md\`：\n${list}`
-        : `Triage the recent questions below into Cognitive Delta buckets (prioritizing \`/btw\` side-questions). Keep SRS drafts to 1-2 cards in \`${inboxFolder}/${todayIso}.md\` (#ct/* before #card, with \`<!-- cw:src=...;cool=${coolIso};key=... -->\`) and route mental models to \`${inboxFolder}/Tutor Queue.md\`:\n${list}`;
-}
-
-export function normalizeLlmDraft(rawReply, cand, { coolIso = "", reasonLabel = "" } = {}) {
-    const text = String(rawReply || "").trim().replace(/^```(?:markdown|md)?\s*\r?\n/i, "").replace(/\r?\n```\s*$/, "").trim();
-    if (!text) return buildTemplateDraft(cand, { coolIso, reasonLabel });
-    const lines = text.split(/\r?\n/);
-    if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[0])) lines[0] = `- ${lines[0].trimStart()}`;
-    // Ensure #ct/* precedes #card on line 1
-    lines[0] = lines[0].replace(/(#(?:card|flashcard|reversed)(?:-\w+)?)\s+(#ct\/[a-z0-9-]+)/i, "$2 $1");
-    if (!/<!--\s*cw:/.test(lines[0])) {
-        const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-        if (cw) {
-            const bid = lines[0].match(/(\s+\^[\w-]+\s*)$/);
-            lines[0] = bid ? `${lines[0].slice(0, bid.index)} ${cw}${bid[1]}` : `${lines[0].replace(/[ \t]+$/, "")} ${cw}`;
-        }
-    }
-    return lines.join("\n");
-}
+export {
+    buildBatchDeltaPrompt, buildBeliefTemplate, buildConsolidatePrompt, buildConsolidateTemplate,
+    buildCwComment, buildDeepDeltaPrompt, buildDeltaCardPrompt, buildTemplateDraft,
+    buildTutorQueueLine, normalizeLlmDraft, parseMultiDraftReply, sanitizeCwVal, splitBeliefArrow,
+} from "./delta-draft.js";

@@ -125,6 +125,7 @@ export class SchedulerRouter {
     suspendNote(it) { return this.active().suspendNote(it); }
     suspendCard(cardId) { return this.active().suspendCard(cardId); }
     buryCard(cardId) { return this.active().buryCard?.(cardId) || null; }
+    nudgeNoteDue(it) { return this.isLocal() ? this.local.nudgeNoteDue(it) : Promise.resolve({ ok: false, count: 0, undo: async () => true }); }
 
     async leechNoteKeys(lt, allowRpc = false) {
         if (!lt || lt <= 0) return new Set();

@@ -1,5 +1,6 @@
 import { Keymap, MarkdownRenderer, Notice } from "obsidian";
-import { BURN_MIN_DAYS, GOAL_FX_SUPPRESS_MS } from "./constants.js";
+import { logRetiredCard, readHelpedCount } from "./alpha-log.js";
+import { BURN_MIN_DAYS, GOAL_FX_SUPPRESS_MS, MATURE_SCENARIO_MIN_DAYS } from "./constants.js";
 import { SELF_MARK, cardMd, clozeMask, clozeReveal, ctxMd, listEnds, plain } from "./card-text.js";
 import { openAt } from "./dom.js";
 import { FX, fxVol } from "./fx.js";
@@ -13,6 +14,7 @@ import {
     recordDayCount,
     recordSessionAnswer,
     recordSessionBurn,
+    stageOf,
 } from "./gamify.js";
 import { applyCardFrames, flashCardSweep, stageLabel, tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
@@ -36,10 +38,21 @@ export function renderWalkCard(view, parent, it, depth) {
     const metaEl = c.createDiv({ cls: "cw-meta" });
     metaEl.createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
     if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
+    const helpedBadge = metaEl.createSpan({ cls: "cw-helped-badge" });
+    helpedBadge.setCssStyles({ display: "none" });
+    const refreshHelped = () => readHelpedCount(p, it).then((cnt) => {
+        if (!helpedBadge.isConnected) return;
+        helpedBadge.setCssStyles({ display: cnt > 0 ? "" : "none" });
+        if (cnt > 0) {
+            helpedBadge.setText(`★ ${cnt}`);
+            helpedBadge.setAttr("aria-label", t("helpedBadgeTip", { n: cnt }));
+        }
+    });
+    refreshHelped();
     const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
     bindInternalLinks(view.app, body, it.file.path);
 
-    const md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
+    let md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
     const hiddenOf = (target, rev) => {
         if (it.kind === "card") {
             if (rev && lines.length > 1) return cardMd(lines.slice(1).join("\n")) + "\n\n…";
@@ -48,6 +61,14 @@ export function renderWalkCard(view, parent, it, depth) {
         return clozeMask(md, target);
     };
     const st = createCardState(it, prev, full, hiddenOf(null, false), (opts) => view.dismissWalk(c, opts));
+    const makeTutorBtn = (target) => {
+        const eng = resolveTutorEngine(p.settings.tutorEngine, !!getTutorDelegator(p));
+        const tb = target.createEl("button", {
+            text: t("tutorBtn"), cls: "cw-tutor-btn",
+            attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") },
+        });
+        tb.onclick = (evt) => { evt.stopPropagation(); openCardTutor(view, c, st, tb); };
+    };
     const lateOf = () => view.lastLate?.get(p.scheduler.noteKey(it)) || 0;
     const leechLimit = () => Math.max(0, Number(p.settings.leechThreshold) || 0);
     const refreshFrames = () => applyCardFrames(c, st, lateOf(), p.isPlayMode(), leechLimit(), p.isPlayMode() ? p.scheduler.ghostOf(st.card) : null);
@@ -87,30 +108,48 @@ export function renderWalkCard(view, parent, it, depth) {
         bc.createSpan({ cls: "cw-crumb cw-crumb-fold", text: t("fold") }).onclick = (evt) => { evt.stopPropagation(); st.level = null; crumbs(); paint(); };
     };
     crumbs(); paint();
+    st.onReplace = (nextText) => {
+        it.text = nextText;
+        it.end = it.line + nextText.split("\n").length - 1;
+        md = cardMd(nextText);
+        lines = md.split("\n");
+        full = clozeReveal(md);
+        paint();
+    };
     if (prev) {
         c.cwState = { st, refill: () => {}, refreshMode: refreshFrames };
         refreshFrames();
-        c.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
+        const foot = c.createDiv({ cls: "cw-prev-foot" });
+        foot.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
+        makeTutorBtn(foot);
         c.addEventListener("mousedown", () => view.select(c));
         c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
+        c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped }));
         return c;
     }
 
     const packNow = () => (p.isPlayMode() ? normalizeFxPack(p.settings.fxPack) : "classic");
-    const doUncard = async () => {
+    const retireCard = async (mode = "uncard") => {
         const res = await p.poolService.uncard(it);
         if (!res.ok) { new Notice(t(res.reason)); return; }
+        const ret = mode === "obsolete" ? await logRetiredCard(p, it, { tag: "obsolete" }) : null;
         p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
         tryResolveLeech(view, c, st);
         for (const v of p.views()) v.updateGoal();
-        undoNotice(t("uncarded", { f: it.file.basename }), async () => {
+        undoNotice(mode === "obsolete" ? t("retiredObsoleteMsg") : t("uncarded", { f: it.file.basename }), async () => {
             const ok = await res.undo();
-            if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1)); for (const v of p.views()) v.updateGoal(); }
+            if (ok) {
+                if (ret?.undo) await ret.undo();
+                p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1));
+                for (const v of p.views()) v.updateGoal();
+            }
             return ok;
         });
         if (p.settings.fxSound) FX.erase(fxVol(p.settings), packNow());
         view.dismissWalk(c);
     };
+    const doUncard = () => retireCard("uncard");
+    const doRetireObsolete = () => retireCard("obsolete");
     const row = c.createDiv({ cls: "cw-actions" }), statusEl = p.scheduler.enabled ? c.createDiv({ cls: "cw-anki", text: "…" }) : null;
     const doBurn = async (bb) => {
         const rect = bb.getBoundingClientRect();
@@ -156,13 +195,11 @@ export function renderWalkCard(view, parent, it, depth) {
             new Notice(t("notRecorded", { e: e.message || e }));
         }
     };
-    const appendTutorBtn = () => {
-        const eng = resolveTutorEngine(p.settings.tutorEngine, !!getTutorDelegator(p));
-        const tb = row.createEl("button", {
-            text: t("tutorBtn"), cls: "cw-tutor-btn",
-            attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") },
-        });
-        tb.onclick = (evt) => { evt.stopPropagation(); openCardTutor(view, c, st, tb); };
+    const appendTutorBtn = () => makeTutorBtn(row);
+    const syncScenarioBtn = () => {
+        if (st.answered || !st.card || stageOf(st.card.interval, st.card.queue ?? 2).id < 2 || Number(st.card.interval) < MATURE_SCENARIO_MIN_DAYS || row.querySelector(".cw-scenario-btn")) return;
+        const sb = row.createEl("button", { text: t("scenarioBtn"), cls: "cw-scenario-btn cw-btn-quiet", attr: { "aria-label": t("scenarioTip") } });
+        sb.onclick = (evt) => { evt.stopPropagation(); openCardTutor(view, c, st, sb, { scenarioCheck: true }); };
     };
     const syncButtons = () => {
         if (!st.revealed || st.answered) return;
@@ -176,6 +213,7 @@ export function renderWalkCard(view, parent, it, depth) {
             bb.onclick = (evt) => { evt.stopPropagation(); doBurn(bb); };
         }
         appendTutorBtn();
+        syncScenarioBtn();
         const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
         ub.onclick = (evt) => { evt.stopPropagation(); doUncard(); };
         renderLeechBar(view, c, st, doUncard);
@@ -211,6 +249,7 @@ export function renderWalkCard(view, parent, it, depth) {
         statusEl.toggleClass("is-off", !!res.off);
         refreshFrames();
         syncButtons();
+        syncScenarioBtn();
     };
     const refreshMode = () => { refreshFrames(); syncButtons(); };
     c.cwState = { st, refill, refreshMode };
@@ -219,7 +258,7 @@ export function renderWalkCard(view, parent, it, depth) {
     attachFocusSwipe(view, c, st);
     c.addEventListener("mousedown", () => view.select(c));
     c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
-    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c));
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped }));
     return c;
 }
 
@@ -330,7 +369,13 @@ function answerButtons(view, row, el, st, cardEl) {
                 }
                 maybeShowInterlude(view);
                 const delay = swiped ? 120 : !isPlay ? 900 : isBig ? 880 : ease === 1 ? 640 : 520;
-                setTimeout(() => st.done?.(swiped ? { skipFlipOut: true } : undefined), delay);
+                setTimeout(() => {
+                    if (st.tutorEl?.isConnected && !st.tutorEl.hasClass("is-hidden")) {
+                        st.deferredDone = true;
+                        return;
+                    }
+                    st.done?.(swiped ? { skipFlipOut: true } : undefined);
+                }, delay);
                 if (res.checkDuration && (await res.checkDuration())) el.setText(el.getText() + t("durWarn"));
             } catch (e) {
                 if (swiped) {

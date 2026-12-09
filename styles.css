@@ -591,5 +591,47 @@
 }
 .cw-ct-sel { height: 24px; font-size: .78em; padding: 0 6px; border-radius: 6px; border: 1px solid var(--cw-line); background: var(--cw-btn); color: var(--text-normal); }
 .cw-tutor-save-btn { margin-top: 4px; font-size: .78em; }
-.is-mobile .cw-view .cw-draft-ed textarea, .is-mobile .cw-view .cw-tutor-save textarea { font-size: 16px; }
+.cw-tutor-add { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.cw-tutor-add input {
+  flex: 1; min-width: 0; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--cw-line);
+  background: var(--background-primary); font-size: .85em;
+}
+.cw-tutor-add button { flex: none; padding: 5px 11px; height: auto; font-size: .8em; }
+.cw-prev-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; }
+.cw-prev-foot .cw-tutor-btn { padding: 2px 8px; height: auto; font-size: .8em; }
+.is-mobile .cw-view .cw-tutor-add input, .is-mobile .cw-view .cw-belief-pair input { font-size: 16px; }
+.is-mobile .cw-view .cw-draft-ed textarea, .is-mobile .cw-view .cw-tutor-save textarea, .is-mobile .cw-view .cw-paste-box textarea, .is-mobile .cw-view .cw-merge-panel textarea { font-size: 16px; }
 .is-mobile .cw-view .cw-harvest-bar > button, .is-mobile .cw-view .cw-harvest-days button { min-height: 32px; }
+.cw-view .cw-src-link.is-lapse { color: var(--cw-amber); font-weight: 600; }
+.cw-view .cw-scenario-btn { color: var(--cw-accent); border-color: color-mix(in srgb, var(--cw-accent) 26%, transparent); }
+.cw-view .cw-helped-badge {
+  font-size: .74em; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  color: var(--cw-green); background: color-mix(in srgb, var(--cw-green) 14%, transparent);
+}
+.cw-inbox-add { margin: 4px 0 6px; }
+.cw-belief-pair { display: flex; flex: 1; min-width: 0; gap: 5px; }
+.cw-belief-pair input { flex: 1; min-width: 0; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--cw-line); background: var(--background-primary); font-size: .85em; }
+.cw-budget-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 2px 0 8px; }
+.cw-budget-info .is-over { color: var(--cw-amber); font-weight: 550; }
+.cw-budget-warn { color: var(--cw-muted); font-weight: 400; }
+.cw-budget-acts button { font-size: .78em; padding: 2px 8px; height: auto; }
+.cw-budget-acts button.is-active { color: var(--cw-accent); font-weight: 600; }
+.cw-merge-chk { margin-right: 4px; cursor: pointer; }
+.cw-paste-box {
+  margin-top: 8px; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--cw-line);
+  background: color-mix(in srgb, var(--background-primary) 80%, transparent);
+}
+.cw-paste-box textarea, .cw-merge-panel textarea {
+  width: 100%; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--cw-line);
+  background: var(--background-primary); font-size: .84em; line-height: 1.45; resize: vertical;
+}
+.cw-paste-ai-out { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.cw-merge-panel { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px; }
+.cw-merge-opts { display: flex; flex-wrap: wrap; gap: 10px; font-size: .82em; color: var(--cw-muted); }
+.cw-merge-opts label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cw-set-group {
+  margin: 10px 0; border: 1px solid var(--background-modifier-border); border-radius: 8px;
+  background: var(--background-secondary);
+}
+.cw-set-sum { padding: 10px 14px; font-weight: 600; cursor: pointer; user-select: none; color: var(--text-normal); }
+.cw-set-body { padding: 4px 14px 12px; border-top: 1px solid var(--background-modifier-border); }

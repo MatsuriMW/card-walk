@@ -246,3 +246,56 @@ test("buildTemplateDraft, normalizeLlmDraft, and parseSrcRef maintain Cognitive 
     const ref = parseSrcRef("dsh:sess-1#R2");
     assert.deepEqual(ref, { kind: "session", client: "dsh", sid: "sess-1", loc: "R2", raw: "dsh:sess-1#R2" });
 });
+
+test("extractJournalCandidates skips agent-deck 💡 旁问 lines while preserving handwritten 💡 ideas", () => {
+    const md = [
+        "- DOING 手动绑定任务",
+        "\t- 🔗 [Claude：主会话](claude://resume?session=s1)",
+        "\t- 💡 旁问：什么是幂等性？ → 多次执行结果一致 <!-- ad-btw:abc1234567:deadbeef -->",
+        "\t- 💡 Side Q: What is zero-copy?",
+        "- 💡 什么是幂等性？",
+    ].join("\n");
+    const cands = extractJournalCandidates("日记/2026_12_09.md", md, "2026-12-09", {
+        startDate: "2026-12-09",
+        endDate: "2026-12-09",
+    });
+    assert.equal(cands.length, 1);
+    assert.equal(cands[0].text, "💡 什么是幂等性？");
+    assert.equal(cands[0].src, "日记/2026_12_09.md#L5");
+});
+
+test("extractJournalCandidates captures indented answers, enforces block-level privateRe, and supports promotedKeys & conceptHint", () => {
+    const md = [
+        "- 什么是幂等性？",
+        "  - 多次执行与单次效果一致",
+        "  - 💡 旁问：流水账不该混进来",
+        "  - ❓ 子项显式标记应单独切分",
+        "    - ✍️ 答：由下一题自己吸收",
+        "- [[私密日记]] 为什么会焦虑？",
+        "",
+        "  - 这是私密子项，跨空行也要跳过",
+        "- 为什么要用 WeakMap？",
+        "  - 提到 [[私密日记]] 的回答整块跳过",
+        "- 什么是写时复制？",
+        "  - 只有需要写入时才真正复制内存页",
+    ].join("\n");
+    const cands = extractJournalCandidates("日记/2026_12_09.md", md, "2026-12-09", {
+        startDate: "2026-12-09",
+        endDate: "2026-12-09",
+        privateRe: /\[\[(?:[^\]|]*\/)?(?:私密日记)(?:[|#\]])/,
+    });
+    assert.equal(cands.length, 3);
+    assert.equal(cands[0].source, "journal:question");
+    assert.equal(cands[0].answer, "多次执行与单次效果一致");
+    assert.equal(cands[1].source, "journal:marker");
+    assert.equal(cands[1].answer, "✍️ 答：由下一题自己吸收");
+    assert.equal(cands[2].text, "什么是写时复制？");
+    assert.equal(cands[2].answer, "只有需要写入时才真正复制内存页");
+
+    assert.equal(classifyQuestion("什么是幂等性？").conceptHint, "幂等性");
+    assert.equal(classifyQuestion("为什么需要重试？").conceptHint, "");
+
+    const dedup = rankAndDedupeCandidates(cands, { promotedKeys: new Set([cands[0].key]) });
+    assert.equal(dedup.stats.skippedPromoted, 1);
+    assert.equal(dedup.candidates.some((c) => c.key === cands[0].key), false);
+});

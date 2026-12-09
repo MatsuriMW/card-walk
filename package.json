@@ -1,6 +1,6 @@
 {
   "name": "card-walk",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Review #card flashcards and ==cloze== blocks with built-in FSRS-6 scheduling, AnkiConnect/Upstash sync, Socratic Tutor, and Cognitive Delta harvesting.",
   "type": "module",
   "main": "main.js",
@@ -9,7 +9,7 @@
     "build": "node esbuild.config.mjs",
     "watch": "node esbuild.config.mjs --watch",
     "build:sync": "node esbuild.config.mjs --sync-vault --reload",
-    "lint": "eslint src test esbuild.config.mjs eslint.config.mjs",
+    "lint": "eslint src test scripts esbuild.config.mjs eslint.config.mjs",
     "test": "node --import ./test/helpers/register-obsidian.mjs --test test/*.test.mjs",
     "check": "npm run lint && npm test && npm run build && node --check main.js"
   },

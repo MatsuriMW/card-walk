@@ -1,4 +1,5 @@
 import { MarkdownRenderer, Menu, Notice } from "obsidian";
+import { logHelpedCard } from "./alpha-log.js";
 import { INBOX_BADGE_CAP, INBOX_STALE_DAYS } from "./constants.js";
 import { diffIsoDays, formatTutorPrompt } from "./card-meta.js";
 import { cardMd } from "./card-text.js";
@@ -7,10 +8,25 @@ import { recordDayCount } from "./gamify.js";
 import { tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
 import { renderHarvestPanel } from "./harvest-view.js";
-import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "./inbox.js";
+import { addToMergeBasket, renderInboxBudgetBar, renderInboxQuickAdd, renderMergePanel } from "./inbox-tools.js";
+import { deferDraft, dismissDraft, dismissMany, editDraft, keepPlainDraft, moveDraftToTutor, promoteDraft, queueTutorItem, toggleTutorDone } from "./inbox.js";
 import { allCards } from "./pool.js";
 import { openTutorQueueChat } from "./tutor-chat.js";
 import { bindInternalLinks, buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, formatSrcLabel, getTutorDelegator, openMetaSrc, renderChipRow, undoNotice } from "./ui-shared.js";
+import { trimSlashes } from "./utils.js";
+
+async function queueWalkCard(view, it, reason) {
+    const p = view.plugin;
+    const res = await queueTutorItem(p, { text: it.text, src: `${it.file.path}#L${it.line + 1}`, reason, todayIso: p.tracker.businessDay() });
+    if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return false; }
+    p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    undoNotice(t("queuedTutorMsg"), async () => {
+        const ok = await res.undo();
+        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        return ok;
+    });
+    return true;
+}
 
 export function renderLeechBar(view, cardEl, st, onUncard) {
     cardEl.querySelector(".cw-leech")?.remove();
@@ -34,6 +50,13 @@ export function renderLeechBar(view, cardEl, st, onUncard) {
             if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) {
                 tryResolveLeech(view, cardEl, st, r);
             }
+        };
+    }
+    if (trimSlashes(p.settings.inboxFolder || "")) {
+        btns.createEl("button", { text: t("queueTutorShort") }).onclick = async (evt) => {
+            evt.stopPropagation();
+            const r = evt.currentTarget.getBoundingClientRect();
+            if (await queueWalkCard(view, st.it, t("leechMsg", { n: lapses }))) tryResolveLeech(view, cardEl, st, r);
         };
     }
     if (p.scheduler.canSuspendCard && st.card?.cardId) {
@@ -75,6 +98,13 @@ const withBusy = (btn, fn) => async (evt) => {
 function renderInboxCard(view, box, d, todayIso, opts = {}) {
     const p = view.plugin, card = box.createDiv({ cls: "cw-card cw-triage-card" });
     const meta = card.createDiv({ cls: "cw-triage-meta" });
+    if (view._mergeMode) {
+        const ids = (view._mergeDraftIds ||= new Set()), uid = `${d.file.path}#L${d.line}`;
+        const chk = meta.createEl("input", { cls: "cw-merge-chk", attr: { type: "checkbox" } });
+        chk.checked = ids.has(uid);
+        chk.onclick = (e) => e.stopPropagation();
+        chk.onchange = () => { if (chk.checked) ids.add(uid); else ids.delete(uid); view.render(); };
+    }
     meta.createSpan({ text: `${d.file.basename} · ${t("draftStats", { c: d.cardCount, b: d.blankCount })}` });
     if (BTW_REASON_RE.test(String(d.meta?.reason || ""))) meta.createSpan({ cls: "cw-btw-badge", text: "BTW" });
     if (opts.coolBadge) meta.createSpan({ cls: "cw-muted-tag", text: t("coolUntil", { d: opts.coolBadge }) });
@@ -96,7 +126,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
     const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
     const bProm = actions.createEl("button", { text: t("promote"), cls: "mod-cta" });
     bProm.onclick = withBusy(bProm, async () => {
-        const res = await promoteDraft(p, d);
+        const res = await promoteDraft(p, d, todayIso);
         if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("promotedTo", { p: res.targetPath }));
@@ -126,6 +156,49 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
         wrapUndo(res, t("deferredTo", { d: res.cool }));
         view.render();
     });
+    actions.createEl("button", { text: t("editDraftBtn"), cls: "cw-btn-quiet" }).onclick = () => {
+        const old = card.querySelector(".cw-draft-ed");
+        if (old) { old.remove(); return; }
+        const ed = card.createDiv({ cls: "cw-draft-ed" });
+        const ta = ed.createEl("textarea", { attr: { rows: 4 } });
+        ta.value = d.text;
+        const eActs = ed.createDiv({ cls: "cw-actions" });
+        const bSave = eActs.createEl("button", { text: t("saveDraftBtn") });
+        const bSaveProm = eActs.createEl("button", { text: t("saveAndPromote"), cls: "mod-cta" });
+        const setBusy = (busy) => { bSave.disabled = busy; bSaveProm.disabled = busy; };
+        bSave.onclick = async () => {
+            setBusy(true);
+            try {
+                const res = await editDraft(p, d, ta.value);
+                if (!res.ok) { new Notice(t(res.reason)); return; }
+                if (res.unchanged) { ed.remove(); return; }
+                wrapUndo(res, t("draftUpdated"), "", 0);
+                view.render();
+            } finally { if (ed.isConnected) setBusy(false); }
+        };
+        bSaveProm.onclick = async () => {
+            setBusy(true);
+            try {
+                const edRes = await editDraft(p, d, ta.value);
+                if (!edRes.ok) { new Notice(t(edRes.reason)); return; }
+                const updated = { ...d, text: edRes.text, end: d.line + edRes.text.split("\n").length - 1 };
+                const promRes = await promoteDraft(p, updated, todayIso);
+                if (!promRes.ok) {
+                    if (!edRes.unchanged) await edRes.undo();
+                    new Notice(t(promRes.reason, { p: promRes.targetPath || "" }));
+                    return;
+                }
+                p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+                wrapUndo({
+                    undo: async () => {
+                        if (!(await promRes.undo())) return false;
+                        return edRes.unchanged ? true : edRes.undo();
+                    },
+                }, t("promotedTo", { p: promRes.targetPath }));
+                view.render();
+            } finally { if (ed.isConnected) setBusy(false); }
+        };
+    };
     card.addEventListener("contextmenu", (evt) => {
         evt.preventDefault(); evt.stopPropagation();
         const menu = new Menu();
@@ -143,7 +216,10 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
 
 export function renderInboxTab(view, sec, pool, todayIso) {
     renderHarvestPanel(view, sec, todayIso);
+    renderInboxQuickAdd(view, sec, todayIso);
+    renderInboxBudgetBar(view, sec, todayIso);
     const drafts = pool.inbox || [];
+    renderMergePanel(view, sec, drafts, todayIso);
     if (!drafts.length) { sec.createDiv({ cls: "cw-hint", text: t("inboxEmpty") }); return; }
     const ready = [], cooling = [], stale = [];
     for (const d of drafts) {
@@ -181,9 +257,45 @@ export function renderInboxTab(view, sec, pool, todayIso) {
     }
 }
 
-export function renderTutorTab(view, sec, pool) {
+export function renderTutorTab(view, sec, pool, todayIso) {
+    const p = view.plugin, addBar = sec.createDiv({ cls: "cw-tutor-add" });
+    const inp = addBar.createEl("input", { attr: { type: "text", placeholder: t("tutorAddPlaceholder") } });
+    const addBtn = addBar.createEl("button", { text: t("tutorAddBtn"), cls: "mod-cta" });
+    const submitAdd = async () => {
+        const val = inp.value.trim();
+        if (!val || addBtn.disabled) return;
+        addBtn.disabled = true; inp.disabled = true;
+        try {
+            const res = await queueTutorItem(p, { text: val, todayIso: todayIso || p.tracker.businessDay(), reason: t("tutorManualAdd") });
+            if (!res.ok) {
+                if ((res.reason === "dupTarget" || res.reason === "harvestDupKey") && res.summary) {
+                    p._pendingTutorSummary = res.summary;
+                    new Notice(t(res.reason, { p: res.targetPath || "" }));
+                    view.render();
+                    return;
+                }
+                new Notice(t(res.reason, { p: res.targetPath || "" }));
+                return;
+            }
+            p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            p._pendingTutorSummary = res.summary;
+            undoNotice(t("queuedTutorMsg"), async () => {
+                const ok = await res.undo();
+                if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                view.render();
+                return ok;
+            });
+            view.render();
+        } finally { if (addBtn.isConnected) { addBtn.disabled = false; inp.disabled = false; } }
+    };
+    addBtn.onclick = submitAdd;
+    inp.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" && !evt.isComposing) { evt.preventDefault(); submitAdd(); }
+    });
+
     const items = pool.tutor || [];
     if (!items.length) { sec.createDiv({ cls: "cw-hint", text: t("tutorEmpty") }); return; }
+    const wantOpen = p._pendingTutorSummary;
     for (const it of items) {
         const row = sec.createDiv({ cls: "cw-card cw-tutor-row" });
         row.createDiv({ cls: "cw-text", text: it.summary });
@@ -216,6 +328,10 @@ export function renderTutorTab(view, sec, pool) {
             });
             view.render();
         });
+        if (wantOpen && it.summary === wantOpen) {
+            p._pendingTutorSummary = "";
+            openTutorQueueChat(view, row, it);
+        }
     }
 }
 
@@ -276,16 +392,31 @@ export function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since,
     renderChipRow(sec, "cw-subjects cw-types", chips, (val) => { p.local.walkType = val; p.saveLocal(); view.render(); });
 }
 
-export function showWalkCardMenu(view, evt, it, st, onUncard, cardEl) {
+export function showWalkCardMenu(view, evt, it, st, onUncard, cardEl, opts = {}) {
     evt.preventDefault(); evt.stopPropagation();
-    const p = view.plugin, menu = new Menu();
-    menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
+    const p = view.plugin, menu = new Menu(), hasInbox = !!trimSlashes(p.settings.inboxFolder || "");
+    if (typeof onUncard === "function") {
+        menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
+    }
+    if (hasInbox && typeof opts.onRetireObsolete === "function") {
+        menu.addItem((i) => i.setTitle(t("retireObsolete")).setIcon("archive").onClick(opts.onRetireObsolete));
+    }
     if (st?.card?.cardId && p.scheduler.isLocal()) {
         menu.addItem((i) => i.setTitle(t("buryCard")).setIcon("clock").onClick(async () => {
             const res = await p.scheduler.buryCard(st.card.cardId);
             if (res?.undo) undoNotice(t("buriedOne"), res.undo);
             st.done?.();
         }));
+    }
+    if (hasInbox) {
+        menu.addItem((i) => i.setTitle(t("markHelped")).setIcon("sparkles").onClick(async () => {
+            const res = await logHelpedCard(p, it, p.tracker.businessDay());
+            if (!res.ok) return;
+            opts.onHelped?.();
+            undoNotice(t("markedHelpedMsg"), async () => { const ok = await res.undo(); if (ok) opts.onHelped?.(); return ok; });
+        }));
+        menu.addItem((i) => i.setTitle(t("mergeAddCard")).setIcon("layers").onClick(() => addToMergeBasket(view, it)));
+        menu.addItem((i) => i.setTitle(t("queueTutor")).setIcon("list-plus").onClick(() => queueWalkCard(view, it, t("tutorManual"))));
     }
     menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(async () => {
         if (await copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))) tryResolveLeech(view, cardEl, st);

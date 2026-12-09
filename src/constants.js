@@ -50,6 +50,8 @@ export const DAY_PLAY_DAYS = 7;
 export const LEECH_IDS_CAP = 100;
 export const REST_PASS_EVERY = 5;
 export const REST_PASS_MAX = 2;
+export const MATURE_SCENARIO_MIN_DAYS = 14;
+export const MERGE_BASKET_MAX = 5;
 
 export const GLIDE_MS = 260;
 export const GLIDE_EASE = "cubic-bezier(.2,.8,.2,1)";
@@ -88,6 +90,9 @@ export const DEFAULTS = {
     inboxFolder: "",
     inboxPromoteTarget: "",
     inboxInsertBefore: "",
+    inboxWeeklyBudget: 7,
+    deltaCustomTriggers: "",
+    deltaCustomIgnore: "",
     leechThreshold: 4,
     pausedSubjects: [],
     schedulerMode: "local",

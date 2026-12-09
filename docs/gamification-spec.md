@@ -1,6 +1,6 @@
 # Card Walk × Play Mode：双模式游戏化刷卡设计 Spec（v3 定稿）
 
-- **状态**：v3.1（2026-12-08）；**P0 + P1 + P2 游戏化完整闭环 + 双引擎 Socratic Tutor + `withTimeout` 定时器清理**已全部落地并通过 `npm run check`（98/98）与实库热重载校验
+- **状态**：v3.2（2026-12-09）；**P0 + P1 + P2 游戏化完整闭环 + 双引擎 Socratic Tutor（掌握阶段反事实追问 / 队列独立分支 / 延迟退场 / 原位改卡 / 随时捕获）**已全部落地，37 模块（单文件 `<= 450` 行），通过 `npm run check`（125/125）与实库热重载校验
 - **关联文档**：[DESIGN.md](../DESIGN.md)（刷卡核心、Anki / 内置 FSRS 双排程与 Upstash 实时同步）、[cognitive-delta-spec.md](./cognitive-delta-spec.md)（认知增量工作流与防焦虑原则）
 - **定位**：面向 Obsidian 窄侧栏（280–360px）与移动端标签页的 **Classic（正常模式）/ Play（游戏模式）双模式**刷卡体验；Play 主题为 **手感牌桌（Tactile Deck）× 散步手账（Walk Journal）**，零新增磁盘文件、零外部资源、低长期维护成本。
 
@@ -226,18 +226,25 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
   5. **触觉合规**：移动端过阈值时调用 `window.navigator?.vibrate?.(10)`（严禁裸写 `navigator`，对齐 [`eslint.config.mjs`](../eslint.config.mjs#L22-L39)）。
 
 ### 4.13 刷卡一键 Socratic Tutor（A / B 双引擎，独立内置 + 可选互通）
-当用户在刷卡时碰到不理解的内容（无论揭开答案前卡壳，还是揭开后想深挖机制/边界），直接点卡片上的「追问 / Tutor」按钮或按快捷键 **`T`** 即可切入 Socratic Tutor（Classic 与 Play 通用）：
+当用户在刷卡、回看或编辑笔记时碰到不理解的内容（无论揭开答案前卡壳，还是揭开后想深挖机制/边界），均可随时切入 Socratic Tutor（Classic 与 Play 通用）：
+- **随时捕获入口**：
+  - 当前刷卡卡片与**回看（`prev`）卡片**均提供「追问 / Tutor」按钮、快捷键 **`T`** 与右键菜单项；
+  - 刷卡右键菜单、水蛭条与回看卡片提供「加入 Tutor 队列」（`queueTutorItem`），Tutor 页签顶部提供快捷新增栏（提交即入队并自动展开内联对话），编辑器命令面板提供 `send-to-tutor`；
 - **双引擎自动路由（`tutorEngine: "auto" | "agent-deck" | "builtin"`）**：
   - **未安装 `agent-deck`（手机端 / 独立用户）**：自动走 **引擎 B（内置原地 BYOK 对话抽屉）**，无需任何外部插件。
   - **已安装 `agent-deck`（桌面端）**：用户可在设置中自由选择 **引擎 A（派发给 `agent-deck.api.delegate`）**、**引擎 B（内置原地对话抽屉）** 或 **`auto`**（优先 A）；即使使用 B 抽屉，顶栏也保留「转 Agent Deck」一键交棒按钮。
-- **不剧透与上下文动态感知**：
+- **不剧透、按掌握阶段递进与队列分支**：
   - 揭开前发起追问：系统提示词严禁剧透答案或 `==...==` / `{{c1::...}}` 挖空词，只给最小类比或反问引导推理；卡片本身仍保持遮罩状态。
-  - 揭开后发起（或对话中途揭开卡片）：每次发消息时动态按当前 `st.revealed` 重新构造系统提示词，自动转为深挖原理、反例与边界条件；默认 1 次只问 1 个短问题，不客套不长篇说教。
+  - 揭开后发起（或对话中途揭开卡片）：每次发消息时动态按当前 `st.revealed` 重新构造系统提示词，**按掌握阶段递进**（先直觉机制与最小对比，待基本判断站住后再自然引入边界条件与反事实推演）；默认 1 次只问 1 个短问题，不客套不长篇说教。
+  - **Tutor 队列项独立分支（`isTutorQueue`）**：队列对话使用专有系统提示词，传递原始出处 `metaSrc`（`<!-- cw:src=... -->` 解析结果）而非队列文件路径，专注暴露概念盲区。
 - **内置 BYOK 接口兼容（经 Obsidian `requestUrl` 绕过移动端 CORS）**：
   - 支持 `openai`（OpenAI / DeepSeek / OpenRouter 及免密钥本机 Ollama `127.0.0.1` / `localhost`）、`anthropic`（Claude）、`gemini`（Google Gemini，密钥走 `x-goog-api-key` 请求头，不进 URL）。
   - 未填密钥时在抽屉内友好引导「去设置填写」，同时保留「复制给外部 AI」与可选「派发 Agent Deck」出口。
-- **抽屉交互保护**：
+- **抽屉交互保护、延迟退场与原位改卡 / 回流**：
   - 内联磨砂抽屉（`.cw-tutor-drawer`，消息区 `max-height: 36vh`），`×` 收起时保留当前会话历史，提供「直接告诉我」快捷按钮与 `↻` 重置；
+  - **延迟退场（`deferredDone`）**：内联抽屉展开期间对当前卡作答时，不立即把卡片抽离 DOM，而是保持在场继续追问直至收起或处理完再完成退场；
+  - **一键原位改卡（`replaceCardBlock`）**：正式卡的助手回复提供「替换原卡」按钮，写入前自动剥离 `<!-- cw:... -->` 同时保留原块行首或末行的 `^block-id`（保护 Anki `nid` 与本地 FSRS `noteKey` 不变），实时调用 `st.onReplace` 刷新卡片 DOM 并提供 10 秒撤销；
+  - **队列断点回流**：Tutor 队列对话的助手回复保留一键「存草稿」按钮，将提炼卡片写入 `Card Inbox/YYYY-MM-DD.md`；
   - 输入框支持 `Enter` 发送、`Shift+Enter` 换行，自动跳过输入法 `isComposing` 合成键；
   - 在 [`src/focus.js`](../src/focus.js#L38) 捕获阶段放行抽屉内 `Escape`，确保聚焦模式下按 `Escape` 先收起追问抽屉而不是意外退出聚焦。
 
@@ -263,7 +270,7 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 ## 六、数据模型、模块分层与 ESLint / 架构契约
 
 ### 6.1 设置项与本机状态增量
-[`src/constants.js`](../src/constants.js#L49-L94) `DEFAULTS` 在原有 44 项基础上，游戏化 + 双引擎 Tutor 共新增 **10 个键**（44 → 54 项，P0 已落地 8 项，P1 预留 2 项）：
+[`src/constants.js`](../src/constants.js#L58-L117) `DEFAULTS` 共 **58 项**（含基础/同步/排程 45 项，以及游戏化 + 双引擎 Tutor **13 项**；P0 8 项 / P1 2 项 / P2 3 项已全部落地）：
 
 | 设置键 | 类型 | 默认值 | 阶段 | 说明 |
 |---|---|---|---|---|
@@ -277,6 +284,9 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 | `tutorApiKey` | `string` | `""` | P0 | API 密钥（仅存插件 `data.json`） |
 | `gamifyRestPass` | `boolean` | `true` | P1 | Play 连签休整券 |
 | `swipeGesture` | `string` | `"off"` | P1 | 聚焦模式手势滑卡（`"off" \| "mobile" \| "always"`，双模式通用） |
+| `gamepadEnabled` | `boolean` | `false` | P2 | 蓝牙小手柄（Gamepad API）轮询开关 |
+| `interludeFolder` | `string` | `""` | P2 | 可选本地图库/语录夹页目录（空 = 关闭，严格遵守排除/隐私过滤） |
+| `interludeEvery` | `number` | `10` | P2 | 每刷满 N 张插入一次夹页 |
 
 `plugin.local`（[`src/main.js`](../src/main.js#L112-L119)）新增 3 项本机状态：
 - `playMode`: `null | boolean`（默认 `null`，即默认进 Play；点击 `✦` 后存 `false` / `true`）
@@ -301,23 +311,29 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 }
 ```
 
-### 6.2 模块分层与 `<= 450` 行预算（仅新增 3 个文件）
+### 6.2 模块分层与 `<= 450` 行预算（全库 37 模块，游戏化与 Tutor 相关模块现状）
 
-| 模块文件 | 层级 | 职责 | 现状行数 → 预计行数 |
+| 模块文件 | 层级 | 职责 | 现状行数 |
 |---|---|---|---|
-| `src/gamify.js`（已落地） | **L0** | 纯规则：`resolvePlayMode`、`flowTier`、`STAGES` 与 `crossedStage`、`cardFrameClasses`、`canBurnCard`、`planWrapUp`、会话明信片（P1 再补 `computeStreak`/`dailyQuests`/`sortByWalkStyle`） | 现 `149` 行 |
-| `src/gamify-ui.js`（已落地） | **L2** | 微光边框 `applyCardFrames`、跨阶扫光、3 态收工明信片与统计复制（P1 再补步道 `createSvg()`/委托胶囊/起手菜单） | 现 `128` 行 |
-| `src/tutor-llm.js`（已落地） | **L1** | Tutor 引擎路由、`OpenAI`/`Claude`/`Gemini`/本机 Ollama 请求适配与防剧透系统提示词 | 现 `136` 行 |
-| `src/tutor-chat.js`（已落地） | **L2** | 刷卡内联 Socratic Tutor 抽屉、多轮消息渲染、转派 `agent-deck` 与引导卡片 | 现 `202` 行 |
-| `src/swipe.js`（P1 新增） | **L2** | 聚焦模式手势滑卡（只改 `transform`、长卡滚动保护、防选字） | `0 → ~130` |
-| `src/fx.js` | **L2** | 3 套参数表驱动音色包 + `rescue` / `milestone` / `burn` / `hard` | 现 `254` 行 |
-| `src/walk-card.js` | **L2** | `applyCardFrames()`、`simpleRating`、`Burn` 按钮、双引擎「追问」按钮、`skipFlipOut` 预留 | 现 `245` 行 |
-| `src/view.js` | **L2** | `✦` 无损热切换、`Wrap-up` 截断、`T` 快捷键、连接 `gamify-ui.js` | 现 `335` 行 |
-| `src/settings.js` | **L2** | `simpleRating`、Play 设置分组与 Socratic Tutor 双引擎/BYOK 设置 | 现 `257` 行 |
-| `src/i18n.js` | **L0** | 双语增量词条（显式静态映射，不扩 `dynamic` 白名单） | 现 `276` 行 |
-| **`src/local-scheduler.js`** | **L1** | **重点红线**：仅在 `answer()` 返回补充 `prevIvl/nextIvl/prevLast`，严禁混入任何游戏化逻辑 | **现 `410` 行** |
-| `src/scheduler.js` / `src/pool.js` / `src/tracker.js` / `src/main.js` | L1/L3 | `AnkiScheduler.answer()` 透传间隔；`pool.js` 加 `typeTag`；`tracker.js` 统一 `businessDay()`；`main.js` `setPlayMode()` 与命令 | 均 `< 170` 行 |
-| `styles.css` | CSS | 所有 Play 视觉挂载 `.cw-view.cw-play-mode` + 内联 Tutor 抽屉样式，适配深浅色与移动端 | 现 `347` 行 |
+| `src/gamify.js` | **L0** | 纯规则：`resolvePlayMode`、`flowTier`、`STAGES` 与 `crossedStage`、`cardFrameClasses`、`canBurnCard`、`planWrapUp`、会话明信片、`computeStreak`、`dailyQuests`、`sortByWalkStyle`、`ghostProgress`、`computeUpcomingDue` | `438` 行 |
+| `src/gamify-ui.js` | **L2** | 微光边框 `applyCardFrames`、跨阶扫光、3 态收工明信片、SVG 步道、折叠委托胶囊、起手菜单与 7 天到期山丘图 | `379` 行 |
+| `src/audio-fx.js` | **L2** | 独立 Web Audio 合成器 `AudioFX`（3 套参数表音色包 + `rescue`/`milestone`/`quest`/`goal`）与 `fxVol` | `264` 行 |
+| `src/fx.js` | **L2** | 视觉粒子 / 彩纸 / 飘字 / 滑入动画，并包装 `AudioFX` 统一导出 `FX` | `301` 行 |
+| `src/swipe.js` | **L2** | 聚焦模式手势滑卡（只改 `transform`、长卡滚动保护、防选字） | `115` 行 |
+| `src/gamepad.js` | **L2** | P2 蓝牙小手柄（Gamepad API）轮询映射 | `124` 行 |
+| `src/interlude.js` | **L2** | P2 本地图库 / 语录夹页渲染 | `83` 行 |
+| `src/tutor-llm.js` | **L1** | Tutor 引擎路由、`OpenAI`/`Claude`/`Gemini`/本机 Ollama 请求适配与防剧透/分阶段反事实/`isTutorQueue` 提示词 | `140` 行 |
+| `src/tutor-chat.js` | **L2** | 刷卡/队列内联 Socratic Tutor 抽屉、`deferredDone`、断点存草稿与一键原位替换原卡（`replaceCardBlock`） | `319` 行 |
+| `src/walk-card.js` | **L2** | `applyCardFrames()`、`simpleRating`、`Burn` 按钮、双引擎「追问」/回看卡 Tutor、延迟退场、`onReplace` 与 `skipFlipOut` | `363` 行 |
+| `src/view.js` | **L2** | `✦` 无损热切换、`Wrap-up` 截断、`T` 快捷键、多页签调度与连接 `gamify-ui.js` | `431` 行 |
+| `src/triage-view.js` | **L2** | 候诊室待审 / Tutor 队列渲染、原地编辑、Tutor 顶部快捷新增与 `queueTutorItem` 入口 | `409` 行 |
+| `src/harvest-view.js` | **L2** | 多源提问收割面板、草稿编辑器与一步直进正式笔记 | `353` 行 |
+| `src/settings.js` | **L2** | `simpleRating`、Play/P2 设置分组与 Socratic Tutor 双引擎/BYOK 设置 | `276` 行 |
+| `src/i18n.js` | **L0** | 双语增量词条（显式静态映射，不扩 `dynamic` 白名单） | `358` 行 |
+| **`src/local-scheduler.js`** | **L1** | **重点红线**：仅在 `answer()` 返回补充 `prevIvl/nextIvl/prevLast`，严禁混入任何游戏化逻辑 | **`410` 行** |
+| `src/main.js` | **L3** | `setPlayMode()`、多视图同步与 6 条命令注册（含 `send-to-tutor` / `send-to-inbox`） | `329` 行 |
+| 其余核心 / 认知增量模块（20 个） | L0–L2 | `constants` (117)、`utils` (70)、`card-meta` (186)、`card-text` (132)、`delta` (421)、`delta-draft` (67)、`fsrs` (297)、`subjects` (167)、`anki` (345)、`harvest` (239)、`inbox` (299)、`pool` (239)、`relay` (358)、`scheduler` (154)、`tracker` (160)、`vault-edit` (94)、`dom` (118)、`focus` (137)、`sync-panel` (74)、`ui-shared` (121) | 均 `<= 421` 行（全库 37 模块合计 8,887 行） |
+| `styles.css` | CSS | 所有 Play 视觉挂载 `.cw-view.cw-play-mode` + 内联 Tutor 抽屉/快捷录入样式，适配深浅色与移动端 | `604` 行 |
 
 ### 6.3 构建、Lint 与测试登记清单（必检）
 1. **扁平注册**：新模块必须放一级 `src/*.js` 并登记进 [`test/arch.test.mjs`](../test/arch.test.mjs#L8-L34) 的 `LAYERS`；
@@ -334,17 +350,17 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 | 阶段 | 核心交付 | 晋级 / 止损信号 |
 |---|---|---|
 | **P0｜双模式骨架 + 手感桌牌最小闭环**（代码已写完并过检查） | `gamifyEnabled` / `fxPack` / `simpleRating`、`✦` 广播无损切换、Classic/Play FX 严格分流、`src/gamify.js`、`src/gamify-ui.js`、3 套音色包、拾回 + 5 档阶位跨阶暴击、Burn 毕业、Wrap-up 收尾、心流光晕、微光边框、会话级收工明信片 | **`npm run check`（87/87）与 `eslint` 已全绿**；待同步实库连续使用 1–2 周调优体感后再决定进 P1 |
-| **P1｜步道手账 + 轻委托 + 聚焦手势** | 统一 `businessDay()` 日界、16px SVG 步道 + 60 天派生休整券、折叠式 `local.dayPlay` 轻委托、水蛭三解法去重、`walkStyle` 起手模式、`src/swipe.js` 聚焦滑卡、可选 `{recap}` 占位符 | **单测与手机模拟双端通过 + 实库跑满 2–4 周**，验证窄侧栏不拥挤、无误触后评估 P2 |
-| **P2｜可选独立扩展**（已全部落地） | `src/gamepad.js`（蓝牙手柄 `gamepadEnabled`）、Local FSRS 幽灵 3 格点灯（`ghostProgress`）、`src/interlude.js` 本地图库/语录夹页（`interludeFolder` / `interludeEvery`）与未来 7 天到期山丘图（`computeUpcomingDue`） | 保持单文件 `<= 450` 行（32 模块）与 `npm run check`（98/98）全绿 |
+| **P1｜步道手账 + 轻委托 + 聚焦手势**（已全部落地） | 统一 `businessDay()` 日界、16px SVG 步道 + 60 天派生休整券、折叠式 `local.dayPlay` 轻委托、水蛭三解法去重、`walkStyle` 起手模式、`src/swipe.js` 聚焦滑卡、可选 `{recap}` 占位符 | **单测与双端验证通过** |
+| **P2｜可选独立扩展**（已全部落地） | `src/gamepad.js`（蓝牙手柄 `gamepadEnabled`）、Local FSRS 幽灵 3 格点灯（`ghostProgress`）、`src/interlude.js` 本地图库/语录夹页（`interludeFolder` / `interludeEvery`）与未来 7 天到期山丘图（`computeUpcomingDue`） | 保持单文件 `<= 450` 行（37 模块）与 `npm run check`（125/125，18 套件）、`oxlint` 0 告警（60 文件）全绿 |
 
-- 补充交付（已落地）：**刷卡一键双引擎 Socratic Tutor**（`src/tutor-llm.js` + `src/tutor-chat.js`），每张卡揭开前后均提供「追问 / `T`」入口：未安装 `agent-deck` 时自动开启卡片下方内联 BYOK 对话抽屉（支持 OpenAI 兼容 / Claude / Gemini / 本机 Ollama，揭开前严禁剧透）；安装 `agent-deck` 时支持在设置里切换 `auto`（优先 `agent-deck`）/ `agent-deck` / `builtin`。
+- 补充交付（已全部落地）：**刷卡/回看/队列全域双引擎 Socratic Tutor**（`src/tutor-llm.js` + `src/tutor-chat.js`），支持揭开前防剧透追问、揭开后按掌握阶段递进到边界与反事实推演、队列独立 `isTutorQueue` 提示分支与原出处 `metaSrc` 保留、抽屉展开期 `deferredDone` 延迟退场、一键保留 `^block-id` 原位替换原卡（`replaceCardBlock` + 10 秒撤销）、以及 `send-to-tutor` / 顶部快捷新增 / 卡片菜单入队等随时捕获入口；未装 `agent-deck` 自动走内置 BYOK 抽屉，已装 `agent-deck` 支持 `auto` / `agent-deck` / `builtin`。
 
 ### 自动化与实库验证清单
 1. **单测（`node --test`）**：
    - 新增 `test/gamify.test.mjs`：覆盖 `flow` 在 `ease === 1` 不清零且超时减半、`STAGES` 与 `crossedStage`（含升至 `发芽` 不触发大暴击）、`computeStreak` 60 天正序（含 5 天攒 1 券/上限 2/保活日不耗券/漏刷耗券）、`dailyQuests` 能力过滤与确定性、`sortByWalkStyle` 保全无丢卡、`wrapUpPlan` 保留全部 `again` + 最多 2 张普通卡、`leechIds` 去重。
    - 补强 [`test/tracker.test.mjs`](../test/tracker.test.mjs)：补充模拟 `nautilus-spiral` `dayCutoff: 4` 下凌晨 03:30 刷卡时 `goalTick()` 与 `businessDay()` 一致性测试。
 2. **全量检查**：`npm run check`（`eslint` + `test` + `build` + `node --check main.js`）全绿。
-3. **热重载与真库实测**：`npm run build:sync` 后执行 `obsidian vault=马自立 dev:errors` 零报错；验证：
+3. **热重载与真库实测**：`npm run build:sync` 后执行 `obsidian vault=<vault> dev:errors` 零报错；验证：
    - `gamifyEnabled = false` 零按钮/零 `dayPlay` 写入；
    - 运行中 `✦` 无损切换 Classic ↔ Play（双分屏视图同步、保留队列与已揭开卡片）；
    - `Burn` 毕业与 10s 撤销计数回滚；
@@ -361,7 +377,7 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 
 ---
 
-## 九、两轮迭代审计记录（v1 → v2 → v3）
+## 九、迭代审计记录（v1 → v3.2）
 
 ### 第 1 轮（v1 → v2｜对照实际源码实现的 9 处精确修正）
 1. **ESLint 全局与 DOM 安全补齐**：[`eslint.config.mjs`](../eslint.config.mjs#L3-L40) 未放行裸 `navigator` 且禁止 `innerHTML`；统一规定 `window.navigator?.…`、SVG 走 `createSvg()`、`src/gamify.js` 进 L0 `no-restricted-globals`。
@@ -388,3 +404,9 @@ Play 模式下升级 [`src/view.js`](../src/view.js#L129-L141) 的 `walkFinished
 2. **默认打开游戏化（`gamifyEnabled: true`，`local.playMode !== false`）**：开箱默认进 Play，顶栏 `✦` 随时无损切回 Classic 并独立记忆在本机。
 3. **新增刷卡一键双引擎 Socratic Tutor（§4.13）**：`src/tutor-llm.js`（L1，136 行）+ `src/tutor-chat.js`（L2，202 行），揭开前后均可直接追问（快捷键 `T`），未装 `agent-deck` 自动走内置 BYOK 抽屉，已装 `agent-deck` 支持 `auto` / `agent-deck` / `builtin` 自选。
 4. **已修复**：[`src/utils.js`](../src/utils.js#L3-L9) 的 `withTimeout()` 已在 settle 时 `clearTimeout` 清理定时器，消除 `test/tutor-llm.test.mjs` 的 45s 拖尾。
+
+### 第 4 轮（v3.1 → v3.2｜2026-12-09 掌握阶段追问与 Tutor 原位改卡闭环）
+1. **掌握阶段递进与队列分支（`src/tutor-llm.js`）**：揭开后提示词从直觉与最小对比递进到边界条件与反事实推演；新增 `isTutorQueue` 独立提示分支并传递原始 `metaSrc` 路径。
+2. **随时捕获与延迟退场（`src/main.js` / `src/triage-view.js` / `src/walk-card.js`）**：补齐 `send-to-tutor` 命令、Tutor 顶部快捷新增（自动展开内联抽屉）、刷卡菜单/水蛭条/回看（`prev`）卡「加入 Tutor 队列」与追问入口，以及抽屉打开时作答 `deferredDone` 延迟退场。
+3. **保留 `^block-id` 原位改卡（`src/inbox.js` / `src/tutor-chat.js`）**：正式卡回复新增一键 `replaceCardBlock`（「替换原卡」），剥离 `<!-- cw:... -->` 同时保留行首/末行 `^block-id` 保护 `nid` / `noteKey`，实时刷新 DOM（`st.onReplace`）并支持 10 秒撤销。
+4. **规格基线同步与脱敏**：补齐 P2 设置 3 项（`DEFAULTS` 合计 58 项）、拆出 `src/audio-fx.js` 后的 37 模块真实行数与 `125/125` 单测基线，并将 §7 真库命令中的个人库名脱敏为 `vault=<vault>`。

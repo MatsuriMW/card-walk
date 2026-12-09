@@ -1,7 +1,8 @@
 import * as obsidian from "obsidian";
 import { Notice, Platform, Plugin, moment } from "obsidian";
 import { DAY_PLAY_DAYS, DEFAULTS, VIEW } from "./constants.js";
-import { initI18n, t } from "./i18n.js";
+import { buildBeliefTemplate, buildTemplateDraft, classifyQuestion, deltaKey, normalizeLlmDraft, splitBeliefArrow } from "./delta.js";
+import { initI18n, lang, t } from "./i18n.js";
 import { AnkiClient, hasAnkiVaultHint, shouldProbeAnki } from "./anki.js";
 import { SubjectIndex } from "./subjects.js";
 import { CardPool } from "./pool.js";
@@ -9,11 +10,14 @@ import { ReviewTracker, todayKey } from "./tracker.js";
 import { SchedulerRouter } from "./scheduler.js";
 import { SyncManager } from "./relay.js";
 import { FX, fxVol } from "./fx.js";
-import { ensureDayPlay, normalizeFxPack, resolvePlayMode } from "./gamify.js";
+import { ensureDayPlay, normalizeFxPack, recordDayCount, resolvePlayMode } from "./gamify.js";
+import { enableDefaultInbox, getCustomRuleSet, saveInboxDraft } from "./harvest.js";
+import { queueTutorItem } from "./inbox.js";
 import { CardView } from "./view.js";
 import { runHarvestNow } from "./harvest-view.js";
 import { renderSync } from "./sync-panel.js";
 import { CWSettings } from "./settings.js";
+import { undoNotice } from "./ui-shared.js";
 
 export default class CardWalk extends Plugin {
     async onload() {
@@ -65,6 +69,69 @@ export default class CardWalk extends Plugin {
                 await runHarvestNow(vw);
             },
         });
+        const captureEditor = (editor, ctx) => {
+            const raw = (editor.getSelection() || "").trim() || editor.getLine(editor.getCursor().line).trim();
+            if (!raw) { new Notice(t("cmdEmptyLine")); return null; }
+            const lineNo = editor.getCursor().line + 1, file = ctx?.file || this.app.workspace.getActiveFile();
+            return { raw, src: file ? `${file.path}#L${lineNo}` : "" };
+        };
+        this.addCommand({
+            id: "send-to-tutor", name: t("cmdSendTutor"),
+            editorCallback: async (editor, ctx) => {
+                const cap = captureEditor(editor, ctx);
+                if (!cap) return;
+                await this.ensureInboxReady();
+                const res = await queueTutorItem(this, { text: cap.raw, src: cap.src, reason: t("tutorManualAdd"), todayIso: this.tracker.businessDay() });
+                if (res.ok) {
+                    this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+                    this._pendingTutorSummary = res.summary;
+                    undoNotice(t("queuedTutorMsg"), async () => {
+                        const ok = await res.undo();
+                        if (ok) this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                        this.views().forEach((vw) => vw.render());
+                        return ok;
+                    });
+                } else if ((res.reason === "dupTarget" || res.reason === "harvestDupKey") && res.summary) {
+                    new Notice(t(res.reason, { p: res.targetPath || "" }));
+                    this._pendingTutorSummary = res.summary;
+                } else {
+                    new Notice(t(res.reason, { p: res.targetPath || "" }));
+                    return;
+                }
+                this.local.walkMode = "tutor";
+                this.saveLocal();
+                await this.openView(true);
+            },
+        });
+        this.addCommand({
+            id: "send-to-inbox", name: t("cmdSendInbox"),
+            editorCallback: async (editor, ctx) => {
+                const cap = captureEditor(editor, ctx);
+                if (!cap) return;
+                await this.ensureInboxReady();
+                const today = this.tracker.businessDay(), key = deltaKey(`manual\n${cap.src}\n${cap.raw}`);
+                const reasonLabel = t("manualCapture"), isCard = /(?:^|\s)#(?:card|flashcard|reversed)\b|==[^=\n]+==/i.test(cap.raw);
+                const arrow = !isCard ? splitBeliefArrow(cap.raw) : null;
+                const cls = !isCard && !arrow ? classifyQuestion(cap.raw, { mode: "journal", customRules: getCustomRuleSet(this.settings) }) : null;
+                const draft = isCard
+                    ? normalizeLlmDraft(cap.raw, { src: cap.src, key, seen: 1 }, { coolIso: today, reasonLabel })
+                    : arrow
+                        ? buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, src: cap.src, key, reasonLabel, langCode: lang() })
+                        : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+                const res = await saveInboxDraft(this, draft, { dateIso: today, key });
+                if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+                this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+                undoNotice(t("harvestSaved", { p: res.path }), async () => {
+                    const ok = await res.undo();
+                    if (ok) this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                    this.views().forEach((vw) => vw.render());
+                    return ok;
+                });
+                this.local.walkMode = "inbox";
+                this.saveLocal();
+                await this.openView(true);
+            },
+        });
 
         this.app.workspace.onLayoutReady(async () => {
             const today = todayKey();
@@ -80,6 +147,12 @@ export default class CardWalk extends Plugin {
                 this.registerInterval(window.setInterval(() => this.subjects.classify().catch((e) => console.warn("[card-walk] 归学科", e)), 30 * 60 * 1000));
             }
         });
+    }
+
+    async ensureInboxReady() {
+        if (String(this.settings.inboxFolder || "").trim()) return;
+        await enableDefaultInbox(this, lang());
+        new Notice(t("inboxSetupDone"));
     }
 
     onunload() {

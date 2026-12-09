@@ -187,6 +187,8 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
     assert.equal(pool3.tutor.length, 1);
 
     const res2 = await harvestDelta(p, { days: 1 });
+    assert.equal(res2.stats.skippedPromoted, 1);
+    assert.equal(res2.candidates.some((c) => c.key === btwCand.key), false, "promoted candidate excluded");
     assert.equal(res2.candidates.some((c) => c.key === res1.candidates[2].key), false, "dismissed candidate excluded");
 });
 
@@ -249,4 +251,23 @@ test("harvestDelta falls back to journal AI rounds and _btw-feed.md when Agent D
 
     const pool = await p.poolService.walk();
     assert.equal(pool.card.length, 0, "private _btw-feed.md must not leak into card pool");
+});
+
+test("harvestDelta skips only private blocks inside journals when privateLinks is set", async () => {
+    const p = makeVaultPlugin({
+        filesInit: {
+            "日记/2026-12-08.md": [
+                "- [[私密日记]] 为什么今天很累？",
+                "  - 私密细节",
+                "- 什么是幂等性？",
+                "  - 多次执行结果相同",
+            ].join("\n"),
+        },
+        recentQuestions: null,
+    });
+    p.settings.privateLinks = "私密日记";
+    const res = await harvestDelta(p, { days: 1 });
+    assert.equal(res.candidates.length, 1);
+    assert.equal(res.candidates[0].text, "什么是幂等性？");
+    assert.equal(res.candidates[0].answer, "多次执行结果相同");
 });

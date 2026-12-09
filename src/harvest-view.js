@@ -10,7 +10,11 @@ import {
     saveInboxDraft,
     saveTutorCandidate,
 } from "./harvest.js";
+import { promoteBlockDirect } from "./inbox.js";
+import { renderPasteExtractBox } from "./inbox-tools.js";
 import { lang, t } from "./i18n.js";
+import { allCards } from "./pool.js";
+import { openWildLapseTutor } from "./tutor-chat.js";
 import { hasTutorCredentials } from "./tutor-llm.js";
 import { copyTutorPrompt, formatSrcLabel, getTutorDelegator, openMetaSrc, undoNotice } from "./ui-shared.js";
 import { trimSlashes } from "./utils.js";
@@ -21,6 +25,9 @@ const REASON_KEY = {
     confuse: "reasonConfuse",
     contrast: "reasonContrast",
     hypothesis: "reasonHypothesis",
+    belief: "reasonBelief",
+    taste: "reasonTaste",
+    custom: "reasonCustom",
     digest: "reasonDigest",
     termFix: "reasonTermFix",
     verify: "reasonVerify",
@@ -153,14 +160,19 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
         };
     }
     const saveBtn = acts.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
-    saveBtn.onclick = async () => {
-        saveBtn.disabled = true;
+    const promBtn = acts.createEl("button", { text: t("harvestPromoteNow") });
+    const setBusy = (busy) => {
+        if (saveBtn.isConnected) saveBtn.disabled = busy;
+        if (promBtn.isConnected) promBtn.disabled = busy;
+    };
+    const commit = async (fn, fmtMsg) => {
+        setBusy(true);
         try {
-            const res = await saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key });
+            const res = await fn();
             if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
             onSaved();
-            undoNotice(t("harvestSaved", { p: res.path }), async () => {
+            undoNotice(fmtMsg(res), async () => {
                 const ok = await res.undo();
                 if (ok) {
                     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
@@ -172,8 +184,10 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
                 return ok;
             });
             view.render();
-        } finally { if (saveBtn.isConnected) saveBtn.disabled = false; }
+        } finally { setBusy(false); }
     };
+    saveBtn.onclick = () => commit(() => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+    promBtn.onclick = () => commit(() => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
 }
 
 function renderCandidateRow(view, wrap, cand, todayIso) {
@@ -186,7 +200,7 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     meta.createSpan({ cls: "cw-meta-sep", text: [srcName, ...reasonParts].filter(Boolean).join(" · ") });
     if (cand.hasCard && cand.existingCardRef) {
         const refBtn = meta.createEl("button", {
-            cls: "cw-src-link is-dup",
+            cls: "cw-src-link is-dup is-lapse",
             text: t("harvestHasCard", { r: formatSrcLabel(cand.existingCardRef) }),
             attr: { "aria-label": cand.existingCardRef, title: cand.existingCardRef },
         });
@@ -226,7 +240,21 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     };
 
     const acts = row.createDiv({ cls: "cw-actions" });
-    acts.createEl("button", { text: t("harvestDraft"), cls: "mod-cta" }).onclick = () => {
+    const findHit = async () => allCards(await p.poolService.walk()).find((x) => `${x.file.path}#L${x.line + 1}` === cand.existingCardRef) || null;
+    if (cand.hasCard && cand.existingCardRef) {
+        acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta" }).onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
+        if (p.scheduler.isLocal()) {
+            const nb = acts.createEl("button", { text: t("nudgeDueBtn") });
+            nb.onclick = async () => {
+                const hit = await findHit();
+                if (!hit) { new Notice(t("lapseCardMissing")); return; }
+                const res = await p.scheduler.nudgeNoteDue(hit);
+                if (!res.ok) { new Notice(t("nudgeAlreadyDue")); return; }
+                undoNotice(t("nudgedDueMsg"), async () => { const ok = await res.undo(); view.render(); return ok; });
+            };
+        }
+    }
+    acts.createEl("button", { text: t("harvestDraft"), cls: cand.hasCard ? "" : "mod-cta" }).onclick = () => {
         if (row.querySelector(".cw-draft-ed")) { row.querySelector(".cw-draft-ed").remove(); return; }
         renderDraftEditor(view, row, cand, todayIso, () => dropCand());
     };
@@ -234,8 +262,10 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     tutorBtn.onclick = async () => {
         tutorBtn.disabled = true;
         try {
-            const reasonLabel = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
-            const res = await saveTutorCandidate(p, cand, todayIso, reasonLabel);
+            const base = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
+            const reasonLabel = cand.hasCard ? [t("wildLapseReason"), base].filter(Boolean).join(" · ") : base;
+            const cSend = cand.hasCard && cand.existingCardRef ? { ...cand, src: cand.existingCardRef } : cand;
+            const res = await saveTutorCandidate(p, cSend, todayIso, reasonLabel);
             if (!res.ok) { new Notice(t(res.reason)); return; }
             const idx = dropCand();
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -300,6 +330,8 @@ export function renderHarvestPanel(view, sec, todayIso) {
     const scanBtn = bar.createEl("button", { text: view.harvestBusy ? t("harvestScanning") : t("harvestScan"), cls: "mod-cta" });
     scanBtn.disabled = !!view.harvestBusy;
     scanBtn.onclick = () => runHarvestNow(view, view.harvestDays || 1);
+    const pasteBtn = bar.createEl("button", { text: t("pasteChatBtn"), cls: "cw-btn-quiet" + (view._pasteOpen ? " is-active" : "") });
+    pasteBtn.onclick = () => { view._pasteOpen = !view._pasteOpen; view.render(); };
 
     const st = view.harvestState;
     if (st && st.candidates?.length) {
@@ -309,6 +341,7 @@ export function renderHarvestPanel(view, sec, todayIso) {
             view.render();
         };
     }
+    if (view._pasteOpen) renderPasteExtractBox(view, box, todayIso);
     if (!st) return;
 
     const cands = st.candidates || [];

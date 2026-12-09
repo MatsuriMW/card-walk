@@ -345,3 +345,29 @@ test("LocalScheduler.exportRevlogCsv writes standard CSV file and skips when emp
     const saved = p._disk.get("vault-cfg/plugins/card-walk/fsrs-revlog.csv");
     assert.equal(saved, "card_id,review_time,review_rating,review_state,review_duration\nb:a#1:0,1700000000000,3,2,4200\n");
 });
+
+test("LocalScheduler.nudgeNoteDue pulls future card due today without mutating s/d/revlog and supports undo", async () => {
+    const p = makePlugin();
+    const sched = new LocalScheduler(p);
+    const it = { file: { path: "Notes/A.md" }, line: 0, kind: "card", text: "- Future question #card\n  - Ans" };
+    const cid = `${sched.noteKey(it)}:0`;
+    const futureDue = Date.UTC(2026, 11, 20);
+    sched.state.cards[cid] = { q: 2, s: 14, d: 5, due: futureDue, last: 1000, reps: 3, lapses: 0, buriedDay: "2026-12-08" };
+
+    const res = await sched.nudgeNoteDue(it);
+    assert.equal(res.ok, true);
+    assert.equal(res.count, 1);
+    assert.equal(sched.state.cards[cid].s, 14);
+    assert.equal(sched.state.cards[cid].d, 5);
+    assert.equal(sched.state.cards[cid].buriedDay, undefined);
+    assert.equal(sched.state.cards[cid].due, Date.UTC(2026, 11, 8));
+    assert.equal(sched.state.revlog.length, 0);
+
+    // Already due today -> no-op
+    const res2 = await sched.nudgeNoteDue(it);
+    assert.equal(res2.ok, false);
+
+    assert.equal(await res.undo(), true);
+    assert.equal(sched.state.cards[cid].due, futureDue);
+    assert.equal(sched.state.cards[cid].buriedDay, "2026-12-08");
+});

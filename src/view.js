@@ -304,7 +304,7 @@ export class CardView extends ItemView {
         const todayBiz = p.tracker.businessDay(), s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
         renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
         if (mode === "inbox") { if (setupInbox) renderInboxSetupCard(this, s); else renderInboxTab(this, s, pool, todayBiz); return; }
-        if (mode === "tutor") { renderTutorTab(this, s, pool); return; }
+        if (mode === "tutor") { renderTutorTab(this, s, pool, todayBiz); return; }
 
         const lang = mode === "lang", paused = new Set(Array.isArray(p.settings.pausedSubjects) ? p.settings.pausedSubjects : []);
         let notes = null;

@@ -33,7 +33,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var obsidian = __toESM(require("obsidian"), 1);
-var import_obsidian17 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 
 // src/constants.js
 var VIEW = "card-walk";
@@ -84,6 +84,8 @@ var DAY_PLAY_DAYS = 7;
 var LEECH_IDS_CAP = 100;
 var REST_PASS_EVERY = 5;
 var REST_PASS_MAX = 2;
+var MATURE_SCENARIO_MIN_DAYS = 14;
+var MERGE_BASKET_MAX = 5;
 var GLIDE_MS = 260;
 var GLIDE_EASE = "cubic-bezier(.2,.8,.2,1)";
 var LIVE_SEL = ".cw-walk:not(.is-leaving):not(.is-exiting)";
@@ -120,6 +122,9 @@ var DEFAULTS = {
   inboxFolder: "",
   inboxPromoteTarget: "",
   inboxInsertBefore: "",
+  inboxWeeklyBudget: 7,
+  deltaCustomTriggers: "",
+  deltaCustomIgnore: "",
   leechThreshold: 4,
   pausedSubjects: [],
   schedulerMode: "local",
@@ -147,6 +152,1046 @@ var DEFAULTS = {
   tutorModel: "",
   tutorApiKey: ""
 };
+
+// src/card-meta.js
+var CT_TAG_STRIP_RE = /[ \t]*#ct\/[a-z0-9-]+(?![\w-])/gi;
+var CW_COMMENT_STRIP_RE = /[ \t]*<!--\s*cw:[\s\S]*?-->/gi;
+var CW_ALLOWED_KEYS = /* @__PURE__ */ new Set(["src", "cool", "seen", "reason", "key"]);
+var CT_TAG_FIND_RE = /(?:^|[\s(（「"'\x5b])(#ct\/[a-z0-9-]+)(?![\w-])/gi;
+var CW_COMMENT_FIND_RE = /<!--\s*cw:([\s\S]*?)-->/g;
+var FENCE_RE = /^\s*(`{3,}|~{3,})/;
+function splitFenceSegments(text) {
+  const lines = String(text ?? "").split("\n");
+  const segs = [];
+  let buf = [], inFence = false, fenceChar = "", fenceLen = 0;
+  const flush = (fenced) => {
+    if (buf.length) {
+      segs.push({ fenced, lines: buf });
+      buf = [];
+    }
+  };
+  for (const line of lines) {
+    const m = line.match(FENCE_RE);
+    if (!inFence && m) {
+      flush(false);
+      inFence = true;
+      fenceChar = m[1][0];
+      fenceLen = m[1].length;
+      buf.push(line);
+    } else if (inFence && m && m[1][0] === fenceChar && m[1].length >= fenceLen && /^\s*$/.test(line.slice(m[0].length))) {
+      buf.push(line);
+      flush(true);
+      inFence = false;
+    } else {
+      buf.push(line);
+    }
+  }
+  flush(inFence);
+  return segs;
+}
+function mapNonFenced(text, fn) {
+  return splitFenceSegments(text).map((seg) => seg.fenced ? seg.lines.join("\n") : fn(seg.lines.join("\n"))).join("\n");
+}
+function parseCardTypes(raw) {
+  const out = [];
+  for (const row of String(raw || "").split(/\r?\n/)) {
+    const line = row.trim();
+    if (!line) continue;
+    const m = line.match(/^([^:：]+)[:：]\s*(.+)$/);
+    if (!m) continue;
+    const name = m[1].trim();
+    let tag = m[2].trim().toLowerCase();
+    if (tag.startsWith("ct/")) tag = "#" + tag;
+    if (!name || !/^#ct\/[a-z0-9-]+$/.test(tag)) continue;
+    out.push({ name, tag });
+  }
+  return out;
+}
+function detectCardType(lines, chainLines, rules) {
+  if (!rules?.length || !chainLines?.length) return null;
+  for (const idx of chainLines) {
+    const text = lines[idx];
+    if (!text) continue;
+    const tags = /* @__PURE__ */ new Set();
+    for (const m of text.matchAll(CT_TAG_FIND_RE)) tags.add(m[1].toLowerCase());
+    if (!tags.size) continue;
+    const hit = rules.find((r) => tags.has(r.tag));
+    if (hit) return hit;
+  }
+  return null;
+}
+function parseCwMeta(text) {
+  const s = String(text ?? "");
+  if (!s.includes("<!--")) return {};
+  const meta = {};
+  const nonFenced = splitFenceSegments(s).filter((x) => !x.fenced).map((x) => x.lines.join("\n")).join("\n");
+  for (const m of nonFenced.matchAll(CW_COMMENT_FIND_RE)) {
+    for (const part of m[1].split(";")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const k = part.slice(0, eq).trim();
+      if (!CW_ALLOWED_KEYS.has(k) || k in meta) continue;
+      meta[k] = part.slice(eq + 1).trim().replace(/%3B/gi, ";");
+    }
+  }
+  return meta;
+}
+var tidyStrippedLines = (s) => s.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
+function stripCwMeta(text) {
+  const s = String(text ?? "");
+  return s.includes("<!--") ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, ""))) : s;
+}
+function stripCtTags(text) {
+  const s = String(text ?? "");
+  return /#ct\//i.test(s) ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, ""))) : s;
+}
+function stripCognitiveMarks(text) {
+  return stripCtTags(stripCwMeta(text));
+}
+var isTutorQueueLine = (line) => /^\s*-\s+\[\s\]\s+.*(?:^|\s)#ct\/tutor(?![\w-])/i.test(String(line || ""));
+var SESSION_SRC_RE = /^(agy|antigravity|claude|codex|dsh|workbuddy|opencode|qoder|hermes|minimax|qwenwork|teleagent|cursor|trae|grokbot|t3code|cindy|orca|muse|kimicode|doubaowork|gemini|chatcut):([^#]+)(?:#(.+))?$/i;
+function parseSrcRef(src) {
+  const s = String(src || "").trim();
+  if (!s) return null;
+  const sm = s.match(SESSION_SRC_RE);
+  if (sm) {
+    return { kind: "session", client: sm[1].toLowerCase(), sid: sm[2], loc: sm[3] || "", raw: s };
+  }
+  const blockMatch = s.match(/^(.+?)#\^([\w-]+)$/);
+  if (blockMatch) {
+    return { kind: "vault", path: blockMatch[1].trim(), blockId: blockMatch[2], line: null, raw: s };
+  }
+  const lineMatch = s.match(/^(.+?)#L(\d+)$/i);
+  if (lineMatch) {
+    return { kind: "vault", path: lineMatch[1].trim(), blockId: null, line: Math.max(0, Number(lineMatch[2]) - 1), raw: s };
+  }
+  return { kind: "vault", path: s, blockId: null, line: null, raw: s };
+}
+function parseIsoUtc(iso) {
+  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return NaN;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(ms);
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return NaN;
+  return ms;
+}
+function shiftIsoDay(iso, deltaDays) {
+  const ms = parseIsoUtc(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms + Number(deltaDays || 0) * 864e5);
+  return [
+    String(d.getUTCFullYear()).padStart(4, "0"),
+    String(d.getUTCMonth() + 1).padStart(2, "0"),
+    String(d.getUTCDate()).padStart(2, "0")
+  ].join("-");
+}
+function diffIsoDays(fromIso, toIso) {
+  const a = parseIsoUtc(fromIso), b = parseIsoUtc(toIso);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function setCwCool(line, nextIso) {
+  const s = String(line || "");
+  if (/<!--\s*cw:[\s\S]*?-->/.test(s)) {
+    return s.replace(/<!--\s*cw:([\s\S]*?)-->/, (_, body) => {
+      const parts = body.split(";").map((x) => x.trim()).filter(Boolean);
+      const idx = parts.findIndex((x) => x.slice(0, x.indexOf("=")).trim() === "cool");
+      if (idx >= 0) parts[idx] = `cool=${nextIso}`;
+      else parts.push(`cool=${nextIso}`);
+      return `<!-- cw:${parts.join(";")} -->`;
+    });
+  }
+  const idMatch = s.match(/(\s+\^[\w-]+\s*)$/);
+  if (idMatch) {
+    return s.slice(0, idMatch.index) + ` <!-- cw:cool=${nextIso} -->` + idMatch[1];
+  }
+  return s.replace(/[ \t]+$/, "") + ` <!-- cw:cool=${nextIso} -->`;
+}
+function formatTutorPrompt(template, { typeOrTutor, contextOrSrc, text, reason }) {
+  const map = {
+    typeOrTutor: String(typeOrTutor || "").trim() || "-",
+    contextOrSrc: String(contextOrSrc || "").trim() || "-",
+    text: String(text || "").trim() || "-",
+    reason: String(reason || "").trim() || "-"
+  };
+  return String(template || "").replace(/\{(typeOrTutor|contextOrSrc|text|reason)\}/g, (_, k) => map[k]);
+}
+
+// src/utils.js
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var withTimeout = (promise, ms, msg = "timeout") => {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(msg)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+function fnv(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+var split = (v) => String(v || "").split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
+var escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var trimSlash = (s) => String(s || "").replace(/\/+$/, "");
+var trimSlashes = (s) => String(s || "").replace(/^\/+|\/+$/g, "");
+var withTrailingSlash = (s) => String(s || "").replace(/\/?$/, "/");
+var posNum = (v, min = 1, fallback = min) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+};
+var shortErr = (e, max = 80) => String(e?.message || e || "").slice(0, max);
+var omitId = ({ id: _id, ...rest }) => rest;
+var isTerminalAnswer = (x) => x?.state === "applied" || x?.state === "rejected";
+function parseHash(arr) {
+  const o = {};
+  for (let i = 0; arr && i + 1 < arr.length; i += 2) {
+    try {
+      o[arr[i]] = JSON.parse(arr[i + 1]);
+    } catch {
+    }
+  }
+  return o;
+}
+function rng(seedStr) {
+  let h = 1779033703 ^ seedStr.length;
+  for (let i = 0; i < seedStr.length; i++) {
+    h = Math.imul(h ^ seedStr.charCodeAt(i), 3432918353);
+    h = h << 13 | h >>> 19;
+  }
+  return () => {
+    h = Math.imul(h ^ h >>> 16, 2246822507);
+    h = Math.imul(h ^ h >>> 13, 3266489909);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+}
+function weightedShuffle(arr, rand, weight) {
+  return arr.map((x) => [Math.pow(rand(), 1 / Math.max(weight(x), 1e-6)), x]).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+}
+
+// src/delta-rules.js
+var SECRET_PATTERNS = [
+  /(Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi,
+  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /((?:ANTHROPIC|OPENAI|DEEPSEEK|DASHSCOPE|OPENROUTER|GEMINI)_(?:API_KEY|AUTH_TOKEN)\s*[:=]\s*["']?)[^\s"'`]+/gi,
+  /((?:password|passwd|secret|token|api_?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{16,}/gi
+];
+function redactText(text, maxLen = 800) {
+  let out = String(text ?? "");
+  for (const re of SECRET_PATTERNS) out = out.replace(re, (m, p) => p ? `${p}[REDACTED]` : "[REDACTED]");
+  out = out.trim();
+  return out.length > maxLen ? `${out.slice(0, maxLen - 3)}...` : out;
+}
+function deltaKey(seed) {
+  const s = String(seed || "");
+  const h32 = (init) => {
+    let h = init;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  };
+  return (h32(2166136261) + h32(2654435761)).slice(0, 12);
+}
+var BELIEF_UPDATE_RE = /(?:原来是|原来如此|原来不是|我还以为|我原以为|原以为|误以为|搞反了|弄反了|记反了|记混了|踩(?:了个?)?坑|差点(?:被|以为|掉)|不是.{1,16}而是|才发现(?:原来)?|\bturns?\s+out\b|\bused\s+to\s+think\b|\bi\s+was\s+wrong\b|\bgotcha\b|\btil\s*[:： ])/i;
+var TASTE_CHECK_RE = /(?:不要用.{1,20}(?:要用|改用|换成)|以后(?:一律|都要|不要用|别用|记住)|切记|千万(?:别|不要)|验收红线|必须先.{1,16}再|优先用.{1,16}而不是|\binstead\s+of\b|\bnever\s+use\b|\balways\s+(?:check|verify)\b|\brule\s+of\s+thumb\b)/i;
+var STOP_WORDS = /* @__PURE__ */ new Set(["the", "and", "for", "with", "that", "this", "what", "why", "how", "does", "are", "was", "from", "into", "is", "it", "to", "of", "in", "on", "or", "an", "as", "by", "be"]);
+var GENERIC_CJK_QUERY = /* @__PURE__ */ new Set(["什么", "为什么", "怎么", "如何", "区别", "原理", "问题", "方法", "东西", "意思", "概念", "作用", "原因", "情况", "功能"]);
+var REGEX_LIT_RE = /^\/(.+)\/([a-z]*)$/;
+var TAG_PREFIX_RE = /^(#ct\/[a-z0-9-]+)\s*[:：]\s*(.+)$/i;
+var SAFE_FLAGS = /* @__PURE__ */ new Set(["i", "u"]);
+var PASTE_USER_RE = /^\s*(?:[-*+]|\d+[.)])?\s*(?:user|me|you|human|q|用户|我|提问)\s*[:：]\s*(.*)$/i;
+var PASTE_ASST_RE = /^\s*(?:[-*+]|\d+[.)])?\s*(?:assistant|ai|claude|chatgpt|gpt|gemini|bot|a|助手|回答|答)\s*[:：]\s*(.*)$/i;
+function tokenize(text) {
+  const out = /* @__PURE__ */ new Set(), s = String(text || "").toLowerCase();
+  for (const m of s.matchAll(/\b[a-z0-9_+-]{2,24}\b/g)) if (!STOP_WORDS.has(m[0]) && !/^\d+$/.test(m[0])) out.add(m[0]);
+  const cjk = s.replace(/[^\u4e00-\u9fff]/g, "");
+  for (let i = 0; i + 1 < cjk.length; i++) out.add(cjk.slice(i, i + 2));
+  return out;
+}
+function parseCustomRules(raw, { allowTag = false } = {}) {
+  const rules = [], invalid = [];
+  for (const rawLine of String(raw || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//") || /^#\s/.test(line)) continue;
+    let lineTag = "", body = line;
+    if (allowTag) {
+      const tm = TAG_PREFIX_RE.exec(line);
+      if (tm) {
+        lineTag = tm[1].toLowerCase();
+        body = tm[2].trim();
+      }
+    }
+    const rm = REGEX_LIT_RE.exec(body);
+    const parts = rm ? [body] : body.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+    for (const part of parts) {
+      let item = part, typeTag = lineTag;
+      if (allowTag && !typeTag) {
+        const pm = TAG_PREFIX_RE.exec(item);
+        if (pm) {
+          typeTag = pm[1].toLowerCase();
+          item = pm[2].trim();
+        }
+      }
+      if (!item) continue;
+      const m = REGEX_LIT_RE.exec(item);
+      if (m) {
+        if (m[1].length > 200) {
+          invalid.push(item);
+          continue;
+        }
+        const flags = [...new Set([...m[2]].filter((f) => SAFE_FLAGS.has(f)))].join("");
+        try {
+          rules.push({ raw: item, re: new RegExp(m[1], flags), typeTag });
+        } catch {
+          invalid.push(item);
+        }
+        continue;
+      }
+      if (item.length < 2 && [...item].every((ch) => ch.charCodeAt(0) <= 127)) continue;
+      rules.push({ raw: item, lit: item.toLowerCase(), typeTag });
+    }
+  }
+  return { rules, invalid };
+}
+function buildCustomRuleSet(triggersRaw = "", ignoreRaw = "") {
+  const t2 = parseCustomRules(triggersRaw, { allowTag: true });
+  const g = parseCustomRules(ignoreRaw, { allowTag: false });
+  return { triggers: t2.rules, ignore: g.rules, invalidTriggers: t2.invalid, invalidIgnore: g.invalid };
+}
+function matchCustomRule(text, rules) {
+  if (!rules?.length || !text) return null;
+  const low = String(text).toLowerCase();
+  for (const r of rules) {
+    if (r.re ? r.re.test(text) : low.includes(r.lit)) return { raw: r.raw, typeTag: r.typeTag || "" };
+  }
+  return null;
+}
+function indexExistingCards(existingCards) {
+  return (existingCards || []).map((card) => {
+    const text = String(card.text || "");
+    return { card, low: text.toLowerCase(), tok: tokenize(text) };
+  });
+}
+function findExistingCardMatch(cand, candTokens, indexed) {
+  if (!indexed?.length) return null;
+  const qLow = String(cand?.query || "").trim().toLowerCase();
+  if (qLow) {
+    const isAscii = /^[a-z0-9_+-]+$/.test(qLow);
+    if (isAscii && qLow.length >= 3) {
+      const wordRe = new RegExp(`(^|[^a-z0-9_])${escapeRe(qLow)}($|[^a-z0-9_])`);
+      const hit = indexed.find((x) => wordRe.test(x.low));
+      if (hit) return { card: hit.card, ref: `${hit.card.file.path}#L${hit.card.line + 1}`, matchKind: "query" };
+    } else if (!isAscii && qLow.length >= 2 && !GENERIC_CJK_QUERY.has(qLow)) {
+      const hit = indexed.find((x) => x.low.includes(qLow));
+      if (hit) return { card: hit.card, ref: `${hit.card.file.path}#L${hit.card.line + 1}`, matchKind: "query" };
+    }
+  }
+  const toks = candTokens || tokenize(cand?.text || "");
+  if (toks.size < 3) return null;
+  let best = null, bestScore = 0;
+  for (const x of indexed) {
+    if (!x.tok.size) continue;
+    let inter = 0;
+    for (const tk of toks) if (x.tok.has(tk)) inter++;
+    if (inter < 3) continue;
+    const jac = inter / (toks.size + x.tok.size - inter);
+    const cov = inter / Math.min(toks.size, x.tok.size);
+    if (jac >= 0.28 || cov >= 0.5) {
+      const score = jac + cov * 0.5;
+      if (score > bestScore) {
+        bestScore = score;
+        best = x.card;
+      }
+    }
+  }
+  return best ? { card: best, ref: `${best.file.path}#L${best.line + 1}`, matchKind: "overlap" } : null;
+}
+function parseDeltaLogEntries(raw) {
+  const out = [];
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    const m = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`(.*)$/.exec(line);
+    if (!m) continue;
+    const tail = m[3] || "";
+    const tm = /^\s*\[([a-z0-9_-]+)\]/i.exec(tail);
+    const sm = /\s·\s([^\r\n]+)$/.exec(tail);
+    out.push({ date: m[1], key: m[2], tag: tm ? tm[1].toLowerCase() : "", src: sm ? sm[1].trim() : "", line });
+  }
+  return out;
+}
+function countRecentEntries(raw, startIso, endIso) {
+  let n = 0;
+  for (const e of parseDeltaLogEntries(raw)) {
+    if ((!startIso || e.date >= startIso) && (!endIso || e.date <= endIso)) n++;
+  }
+  return n;
+}
+function extractPastedChatCandidates(raw, { todayIso = "", classifyFn, deltaKeyFn, redactFn, customRules = null } = {}) {
+  const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+  const turns = [];
+  let cur = null;
+  const flush = () => {
+    if (cur && cur.buf.join("\n").trim()) turns.push({ role: cur.role, text: cur.buf.join("\n").trim() });
+    cur = null;
+  };
+  for (const l of lines) {
+    const um = PASTE_USER_RE.exec(l), am = !um ? PASTE_ASST_RE.exec(l) : null;
+    if (um) {
+      flush();
+      cur = { role: "user", buf: [um[1]] };
+    } else if (am) {
+      flush();
+      cur = { role: "assistant", buf: [am[1]] };
+    } else if (cur) cur.buf.push(l);
+  }
+  flush();
+  const blocks = turns.length ? turns : String(raw || "").replace(/\r\n/g, "\n").split(/\n{2,}/).map((s) => ({ role: "user", text: s.trim() })).filter((x) => x.text);
+  const out = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].role !== "user") continue;
+    const cls = classifyFn(blocks[i].text, { mode: "transcript", customRules });
+    if (!cls) continue;
+    const nextAns = blocks[i + 1]?.role === "assistant" ? blocks[i + 1].text : "";
+    out.push({
+      key: deltaKeyFn(`paste
+${i + 1}
+${cls.text}`),
+      tier: cls.tier,
+      baseScore: cls.baseScore,
+      score: cls.score,
+      isBtw: cls.isBtw,
+      source: "paste",
+      reasons: cls.reasons,
+      projects: [],
+      seen: 1,
+      src: `paste#T${out.length + 1}`,
+      date: todayIso,
+      query: cls.queryHint,
+      text: redactFn(cls.text, 600),
+      answer: redactFn(nextAns, 400),
+      prevAsk: "",
+      suggestedType: cls.suggestedType
+    });
+  }
+  return out;
+}
+
+// src/delta-draft.js
+var sanitizeCwVal = (s) => String(s || "").replace(/-->/g, "->").replace(/[\r\n]+/g, " ").trim().replace(/;/g, "%3B");
+function buildCwComment({ src = "", cool = "", seen = 1, reason = "", key = "" } = {}) {
+  const parts = [src && `src=${sanitizeCwVal(src)}`, seen > 1 && `seen=${seen}`, cool && `cool=${sanitizeCwVal(cool)}`, reason && `reason=${sanitizeCwVal(reason)}`, key && `key=${sanitizeCwVal(key)}`].filter(Boolean);
+  return parts.length ? `<!-- cw:${parts.join(";")} -->` : "";
+}
+function buildTemplateDraft(cand, { coolIso = "", style = "card", typeTag = "", reasonLabel = "" } = {}) {
+  const tag = /^#ct\/[a-z0-9-]+$/i.test(typeTag) ? typeTag.toLowerCase() : cand.suggestedType || "#ct/term";
+  const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
+  const topic = (cand.query || cand.text || "").replace(/\s+/g, " ").trim().slice(0, 48);
+  const linkPrefix = cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : topic && !topic.includes("[[") ? `[[${topic}]] ` : "";
+  const q = String(cand.text || "").replace(/\s+/g, " ").trim(), ans = String(cand.answer || "").replace(/\r\n/g, "\n").trim();
+  if (style === "cloze") {
+    const ansOne = (ans.split("\n")[0] || topic || "核心要点").replace(/==/g, "").slice(0, 120);
+    return `- ${linkPrefix}${q}：==${ansOne}== ${tag}${cw ? " " + cw : ""}`;
+  }
+  const bodyLine = ans ? ans.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ") : "（待补充核心答案）";
+  return `- ${linkPrefix}${q} ${tag} #card${cw ? " " + cw : ""}
+  - ${bodyLine}`;
+}
+function buildTutorQueueLine(cand, { todayIso = "", reasonLabel = "" } = {}) {
+  const cw = buildCwComment({ src: cand.src, cool: todayIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
+  const summary = String(cand.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
+  return `- [ ] ${cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : ""}${summary} #ct/tutor${cw ? " " + cw : ""}`;
+}
+function buildDeltaCardPrompt(cand, { langCode = "zh", coolIso = "" } = {}) {
+  const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: cand.isBtw ? "/btw" : "", key: cand.key });
+  const zh = langCode === "zh";
+  return [
+    zh ? "请把下面的提问与回答改写成 1 张原子化 Obsidian 闪卡（纯 Markdown 列表，不要代码块包裹）：" : "Rewrite the Q&A below into 1 atomic Obsidian flashcard (plain Markdown list, no code fence):",
+    zh ? "- 问答卡格式：`- 题目 #ct/term #card` 换行 `  - 答案`（`#ct/*` 必须在 `#card` 之前，可选 `#ct/term | #ct/contrast | #ct/correction | #ct/check`）" : "- Q&A: `- Question #ct/term #card` then `  - Answer` (`#ct/*` MUST precede `#card`)",
+    zh ? "- 或挖空卡格式：`- 命题里挖出 1-2 个 ==关键概念== #ct/term`" : "- Or cloze: `- Statement with ==key concept== #ct/term`",
+    zh ? `- 保留真实概念双链 \`[[概念]]\`，并在第一行末尾附上：\`${cw}\`` : `- Keep relevant \`[[Concept]]\` wikilinks and append on line 1: \`${cw}\``,
+    `${zh ? "提问" : "Question"}：${cand.text}`,
+    cand.prevAsk ? `${zh ? "前文追问" : "Prior turn"}：${cand.prevAsk}` : "",
+    cand.answer ? `${zh ? "参考回答" : "Answer context"}：${cand.answer}` : ""
+  ].filter(Boolean).join("\n");
+}
+function buildBatchDeltaPrompt(cands, { langCode = "zh", todayIso = "", coolIso = "", inboxFolder = "Card Inbox" } = {}) {
+  const list = (cands || []).slice(0, 8).map((c, idx) => `${idx + 1}. [${c.isBtw ? "/btw · " : ""}${c.tier}] (${c.src}) ${c.text}${c.answer ? `
+   Ans: ${c.answer.slice(0, 180)}` : ""}`).join("\n");
+  return langCode === "zh" ? `请按 Cognitive Delta 4 桶规则分流以下近期提问（重点关注 \`/btw\` 旁问），严格控制在 1-2 张 SRS 草稿并写入 \`${inboxFolder}/${todayIso}.md\`（#ct/* 在 #card 前，附 \`<!-- cw:src=...;cool=${coolIso};key=... -->\`），概念心智模型写入 \`${inboxFolder}/Tutor Queue.md\`：
+${list}` : `Triage the recent questions below into Cognitive Delta buckets (prioritizing \`/btw\` side-questions). Keep SRS drafts to 1-2 cards in \`${inboxFolder}/${todayIso}.md\` (#ct/* before #card, with \`<!-- cw:src=...;cool=${coolIso};key=... -->\`) and route mental models to \`${inboxFolder}/Tutor Queue.md\`:
+${list}`;
+}
+function normalizeLlmDraft(rawReply, cand, { coolIso = "", reasonLabel = "" } = {}) {
+  const text = String(rawReply || "").trim().replace(/^```(?:markdown|md)?\s*\r?\n/i, "").replace(/\r?\n```\s*$/, "").trim();
+  if (!text) return buildTemplateDraft(cand, { coolIso, reasonLabel });
+  const lines = text.split(/\r?\n/);
+  if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[0])) lines[0] = `- ${lines[0].trimStart()}`;
+  lines[0] = lines[0].replace(/(#(?:card|flashcard|reversed)(?:-\w+)?)\s+(#ct\/[a-z0-9-]+)/i, "$2 $1");
+  if (!/<!--\s*cw:/.test(lines[0])) {
+    const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
+    if (cw) {
+      const bid = lines[0].match(/(\s+\^[\w-]+\s*)$/);
+      lines[0] = bid ? `${lines[0].slice(0, bid.index)} ${cw}${bid[1]}` : `${lines[0].replace(/[ \t]+$/, "")} ${cw}`;
+    }
+  }
+  return lines.join("\n");
+}
+function splitBeliefArrow(raw) {
+  const m = /^([\s\S]+?)\s*(?:->|→)\s*([\s\S]+)$/.exec(String(raw || "").trim());
+  if (!m) return null;
+  const before = m[1].trim(), after = m[2].trim();
+  return before && after ? { before, after } : null;
+}
+function buildBeliefTemplate(before, after, { coolIso = "", src = "", key = "", reasonLabel = "", langCode = "zh" } = {}) {
+  const b = String(before || "").trim(), a = String(after || "").trim();
+  if (!b || !a) return "";
+  const cw = buildCwComment({ src, cool: coolIso, seen: 1, reason: reasonLabel, key });
+  const stem = langCode === "zh" ? `原以为${b.replace(/^原以为\s*/, "")}，实际是？` : `I thought ${b} — what actually happens?`;
+  const ans = langCode === "zh" ? `实际：${a.replace(/^实际[：:]?\s*/, "")}` : `Turns out: ${a}`;
+  return `- ${stem} #ct/correction #card${cw ? " " + cw : ""}
+  - ${ans}`;
+}
+function buildDeepDeltaPrompt(transcriptText, { langCode = "zh", coolIso = "", inboxFolder = "Card Inbox" } = {}) {
+  const zh = langCode === "zh";
+  const body = String(transcriptText || "").trim().slice(0, 12e3);
+  return zh ? `请从下面这段人机对话中**仅提炼 1–3 条高 Alpha 的非显性认知增量**（只留：1. 信念反转「原以为 X，实际 Y」；2. 你或用户在方案权衡/审稿时体现的品味与取舍边界；3. 隐蔽坑点与验收红线；**严禁收录**随手可查的 API 语法或一次性调试噪音）。直接输出纯 Markdown 列表卡片（不要代码块，\`#ct/correction\` / \`#ct/check\` / \`#ct/contrast\` 放在 \`#card\` 之前，第一行末尾带 \`<!-- cw:src=paste;cool=${coolIso};reason=深度挖掘 -->\`；写入目标：\`${inboxFolder}\`）：
+
+${body}` : `Extract ONLY 1–3 high-Alpha implicit Cognitive Deltas from the human–AI dialogue below (focus purely on: 1. belief reversals "thought X, actually Y"; 2. taste/tradeoff rules from rejected options; 3. subtle edge cases & review redlines; SKIP trivial syntax lookups and one-off debug noise). Output ONLY plain Markdown list cards (no code fences, put \`#ct/correction\` / \`#ct/check\` / \`#ct/contrast\` before \`#card\`, append \`<!-- cw:src=paste;cool=${coolIso};reason=DeepMine -->\` on line 1; target: \`${inboxFolder}\`):
+
+${body}`;
+}
+function parseMultiDraftReply(rawReply, { src = "paste", coolIso = "", reasonLabel = "AI" } = {}) {
+  const stripped = String(rawReply || "").trim().replace(/^```(?:markdown|md)?\s*\r?\n/i, "").replace(/\r?\n```\s*$/, "").trim();
+  if (!stripped) return [];
+  const blocks = [];
+  let buf = [];
+  for (const line of stripped.split(/\r?\n/)) {
+    if (/^(?:[-*+]|\d+[.)])\s+/.test(line) && buf.length) {
+      blocks.push(buf.join("\n"));
+      buf = [line];
+    } else if (buf.length || line.trim()) {
+      buf.push(line);
+    }
+  }
+  if (buf.length) blocks.push(buf.join("\n"));
+  return blocks.map((b) => b.trim()).filter((b) => b && (/#(?:card|flashcard|reversed)\b/i.test(b) || /==[^=\n]+==/.test(b) || /#ct\//i.test(b))).slice(0, 5).map((b) => normalizeLlmDraft(b, { src, seen: 1, key: deltaKey(`paste-ai
+${b}`) }, { coolIso, reasonLabel }));
+}
+function buildConsolidatePrompt(blocks, { langCode = "zh", coolIso = "" } = {}) {
+  const zh = langCode === "zh";
+  const list = (blocks || []).slice(0, 5).map((b, i) => `### ${i + 1}
+${String(b || "").trim()}`).join("\n\n");
+  return zh ? `请将下面 ${Math.min(5, (blocks || []).length)} 张零散认知卡压缩合并为 **1 张**更高层的心智模型、对比辨析或验收清单卡（纯 Markdown 列表，不要代码块；保留核心 \`[[双链]]\`，\`#ct/check\` / \`#ct/contrast\` / \`#ct/correction\` 写在 \`#card\` 之前，第一行末尾保留或附上 \`<!-- cw:cool=${coolIso};reason=多卡合并 -->\`）：
+
+${list}` : `Consolidate the ${Math.min(5, (blocks || []).length)} granular cards below into **1** higher-level mental model, contrast, or check card (plain Markdown list, no code fence; preserve key \`[[wikilinks]]\`, put \`#ct/check\` / \`#ct/contrast\` / \`#ct/correction\` before \`#card\`, and keep \`<!-- cw:cool=${coolIso};reason=Consolidated -->\` on line 1):
+
+${list}`;
+}
+function buildConsolidateTemplate(blocks, { coolIso = "", langCode = "zh" } = {}) {
+  const zh = langCode === "zh";
+  const items = (blocks || []).slice(0, 5).map((b) => String(b || "").split(/\r?\n/)[0]?.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s*<!--\s*cw:[\s\S]*?-->/g, "").trim()).filter(Boolean);
+  if (!items.length) return "";
+  const cw = buildCwComment({ cool: coolIso, reason: zh ? "多卡合并" : "Consolidated", key: deltaKey(`merge
+${items.join("\n")}`) });
+  const head = zh ? `- [[认知合并]] 以下 ${items.length} 条经验背后的共同验收原则是什么？ #ct/check #card` : `- [[Consolidated]] What shared check principle unifies these ${items.length} notes? #ct/check #card`;
+  return `${head}${cw ? " " + cw : ""}
+${items.map((x) => `  - ${x}`).join("\n")}`;
+}
+
+// src/delta.js
+var BTW_WEIGHT_BONUS = 15;
+var SYSTEM_PREFIX_RE = /^(?:\[E2E-TEST-TMP\]|<SYSTEM_MESSAGE>|\[plan review\]|<task-notification>|<command-|<local-command|<system-reminder|# AGENTS\.md\b|<environment_context>|<INSTRUCTIONS>|<permissions|<user_instructions>)/i;
+var DSH_BTW_ZH_RE = /^你是专注解答旁问的独立专家。[\s\S]*?不要在回答中重复无关的主会话内容。\s*([\s\S]*)$/;
+var DSH_BTW_EN_RE = /^You are a focused side-question expert\.[\s\S]*?Do not include unrelated main-session content\.\s*([\s\S]*)$/;
+var CLAUDE_CMD_BTW_RE = /<command-name>\s*\/?btw\s*<\/command-name>/i;
+var CLAUDE_CMD_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
+var LITERAL_BTW_RE = /^\s*\/btw(?=$|[\s:：])(?:[:：\s]+([\s\S]*))?$/i;
+var CONCEPT_Q_RE = /(?:是什么(?:意思|东西|概念|原理|机制|作用)?|什么是|啥意思|什么叫|什么意思|帮我解释|解释一下|科普一下|讲讲|介绍一下|怎么理解|如何理解|\bwhat\s+(?:is|are|does)\b|\bexplain\b|\bhow\s+does\b)/i;
+var CONCEPT_HINT_RE = /(?:^|[\n，。！？：:；;「」"'])([^\n，。！？：:；;「」"']{1,40}?)\s*(?:是什么(?:意思|东西|概念|原理|机制|作用)?|啥意思|什么意思)/;
+var CONCEPT_LEAD_HINT_RE = /(?:什么是|什么叫(?:做|作)?|帮我解释(?:一下)?|解释一下|科普一下|讲讲|介绍一下)\s*[「“『"'`]?([^\n，。！？?：:；;「」“”『』"'`]{2,36})/;
+var QUOTED_CONCEPT_RE = /[「“『"']([^「」“”『』"'\n]{2,32})[」”』"']\s*(?:是什么(?:意思|东西|概念|原理|机制|作用)?|啥意思|什么意思)/;
+var CONFUSE_Q_RE = /(?:没看懂|看不懂|不太懂|不懂|没理解|没明白|不太明白|不清楚|不知道它?(?:到底)?(?:干了|做了|是|怎么)|换个说法|举个例子|通俗(?:点|一点)|展开说说|能具体说)/i;
+var CONTRAST_Q_RE = /(?:为什么|为啥|为何|有什么(?:区别|不同|差异|变化|优缺点|好处|坏处|坑|关系|影响)|改之前和改之后|前后有什么变化|和.{1,20}的区别|\bvs\.?\b|底层(?:原理|机制)|trade-?off|\bwhy\s+(?:is|are|does|do|did|not)\b|\bdifference\s+between\b)/i;
+var HYPOTHESIS_Q_RE = /(?:还有人用吗|应该不用了|是不是意味着|原以为|我以为|原来不是|不是.{1,16}而是|误以为|难道不是|是这样吗|对不对|对吧|是吧|算是.{1,12}(?:吗|[?？])|\bright\s*\?|\bcorrect\s*\?)/i;
+var WORK_STATUS_RE = /(?:装好了(?:吧|吗)|已经安装了|好了吗|好了没|做完了没|完事了吗|快点做完|跑完了吗|弄了吗|有改动吗|发吧|提交发版|推上去|要不要|有没有必要|怎么改呢|怎么修|现在进度|在哪(?:里|儿)?|还有什么(?:需要|可以|没有)?(?:优化|改进|问题|改动|要改|要修|去掉|增加))/i;
+var TRIVIAL_ACK_RE = /^(?:ok|okay|yes|no|thx|thanks|got it|continue|go|done|好的|好吧|行|行吧|可以|谢谢|收到|继续|发吧|提交|\d+)$/i;
+var QUOTE_STRIP_RE = /“[^”]{0,800}”|「[^」]{0,800}」|『[^』]{0,800}』|"[^"\n]{0,400}"/g;
+var JOURNAL_META_RE = /(?:^(?:\d+[.)]\s*)?(?:我今天问出了|card walk[，,]|推翻你原本假设|录制视频|做视频|自动进阶版)|我来跟你讲一讲|我们来聊一聊|不如我们从.{0,12}来说一下|做口播视频|（\*\*.*\*\*）)/i;
+var JOURNAL_END_Q_RE = /(?:是什么(?:意思)?|啥意思|什么意思|怎么理解|如何理解)$/;
+var DOC_WRAPPER_RE = /(?:(?:看下|看看|读一下|评估一下|审视一下|审查一下|分析一下|改一下|润色一下|总结一下|翻译一下).{0,16}(?:以下|下面|这篇|这段|这个)?(?:文章|稿子|文稿|口播稿|视频稿|文案|脚本|对话|内容|截图|代码|PR|diff)|这篇文章写的怎么样|我又写了一篇稿子|帮我改稿|做口播视频的话|用来发在.{0,16}(?:稿子|文章|文案)|给出(?:你的)?(?:看法|评价|反馈)|给个评价|我来跟你讲一讲|审视一下.*(?:有没有|还有什么).*优化)/i;
+var TASK_CLAUSE_RE = /^(?:\/[a-z][\w-]*|帮我(?:把.{1,24}[改删移换加调]|改|写|修|删|查|审|评估|总结|翻译|润色|重排|整理|跑|提交|发版|部署|新建|创建|生成|重构|优化|实现|检查)|把.{1,40}(?:删了|删掉|改了|改掉|改成|移到|替换|去掉|合并|拆开|提交|推上去)|(?:请|麻烦)?(?:给出|给个)(?:你的)?(?:看法|评价|建议|反馈)|(?:继续|直接)?(?:往下做|按照?.*来改|部署上线|提交发版|审查一下|优化一下|改一下|修一下|重构一下|跑一下测试|走\s*[\w-]*skill))|(?:优化一下|审查一下|改一下|修一下|删了|删掉|部署上线|提交发版|来改|给出(?:你的)?看法|给个评价|走\s*[\w-]*skill)[。！!吧啊呀]*$/i;
+var META_PAREN_RE = /[（(][^）)\n]{0,60}(?:触发|生效|调用|命中|有没有走|走了|skill|hook|tool|plugin|debug)[^）)\n]{0,40}[）)]/gi;
+var LEAD_FILLER_RE = /^(?:(?:(?:另外|顺便|对了|还有|此外|顺带|不过|那么|那|顺手)(?:问一下|问下|请教一下|请教下)?[，,、:\s]*)|(?:(?:also|btw|by the way|side question)[,:\s]+))+/i;
+var POLITE_LEAD_RE = /^(?:请问|帮我问下|教我(?:一下)?|教教我)\s*(?=(?:什么|为啥|为什么|为何|怎么|如何|啥))/;
+var RHETORICAL_LEAD_RE = /^(?:比如|例如|举例来说|譬如)[，,\s:：]?/;
+var BARE_Q_RE = /^(?:什么|啥|为什么|为啥|为何|怎么|如何|是)?(?:意思|概念|原理|东西|呢|呀|啊|吗)?[?？]*$/;
+var ENG_CODE_RE = /(?:\b[\w.-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|swift|kt|rb|php|css|scss|html?|jsonc?|ya?ml|toml|lock|mdx?|sh|zsh|bash|sql|plist|xml|ini|cfg|conf|env|log|csv|txt|png|jpe?g|webp|gif|svg|pdf|mp4|mov)\b|https?\\?:\/\/|(?:^|[\s「（("'`])(?:~\/|\/(?:Users|home|etc|var|tmp|opt)\/|(?:src|test|scripts|docs|dist|build)\/[\w.-]+)|(?:^|\s)--[a-z][a-z0-9-]+|\b[a-z]{2,}[A-Z][a-z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\b|\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b|\b[A-Za-z_]\w*\([^)\n\u4e00-\u9fff]{0,40}\)|(?:^|[^\w-])(?:[\w-]+-(?:lint|arch|check|test|sync|build|deploy|hook|cli|mcp|skill|script|config|plugin|guard|modal|panel)|(?:lint|check|build|deploy|test|sync)-[a-z0-9-]+)\b)/;
+var ENG_OPS_RE = /(?:hook\s*误报|被拦截|报错|崩溃|不生效|没生效|不触发|触发.{1,28}了吗|仍未开启|未开启|尚未实现|还没做到|支不支持|不支持吗|兼容吗|在哪(?:里|儿)?同步|什么功能[，,]?在哪里|哪个文件|哪一行|什么项目提供|哪个插件|我(?:的)?电脑[上里]|本地(?:环境|配置|仓库|路径)|(?:改动|修改|重构|审查|提交|升级|合并).{0,12}(?:之后|后|完).{0,16}(?:变得怎么样|怎么样了|有什么变化|干了些什么)|不知道它?(?:到底)?(?:干了|做了)些?什么|结合现在(?:的)?实现|哪些已经能用|最少还要补什么|具体要怎么交接|怎么(?:配置|安装|部署|启动|排查|修|改)|如何修复)/i;
+var CONTEXT_Q_RE = /(?:^(?:这人|这个人|他|她|对方|楼主|评论区|上面这(?:句|段)).{0,16}(?:想要|说|指|问|表达|意思)|这(?:个|张|条|段|幅)?(?:表情包|梗图|截图|图片|照片|视频|音频|报错|日志|警告|链接|帖子|评论|消息|邮件|报错信息)是什么(?:意思)?)/;
+var DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|主包|体积红线|计时漏判|仅约\s*\d+\s*KB|插件配置|环境变量|硬编码路径|发版前|检查清单|版本号|双目标构建|脱敏校验|不可共享|绕法|快捷键|Windows\s*runner|POSIX\s*路径|path\.resolve|默认展开|折叠的空栏|点击.{0,8}按钮|设置\s*[→>])/i;
+var TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
+var VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
+var DIGEST_HEAD_RE = /^\s*-\s+昨天的问题[｜|](.*)$/;
+var DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
+var INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
+var AI_HEAD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)*(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?🤖(?:\s|$)/i;
+var AI_ROUND_RE = /^\s*(?:[-*+]|\d+[.)])\s+第\d+轮[：:]\s*\*\*任务\*\*[：:]\s*([\s\S]*?)(?:[；;]\s*\*\*结论\*\*[：:]\s*([\s\S]*?))?(?:\s*<!--[\s\S]*?-->)?\s*$/;
+var BTW_LOG_RE = /^\s*(?:[-*+]|\d+[.)])\s+💡\s*(?:旁问|Side Q)[：:]/;
+var EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|(?:术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:])/;
+var CARD_OR_CLOZE_RE = /==[^=\n]+==|(?:^|\s)#card(?:\s|$)/;
+function unwrapPromptWrappers(raw) {
+  const s = String(raw || ""), m = s.match(/<(?:user_message|user_query|USER_REQUEST)>\s*([\s\S]*?)\s*<\/(?:user_message|user_query|USER_REQUEST)>/i);
+  return (m && m[1].trim() ? m[1] : s).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").replace(/<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY|environment_context|user_instructions)\b[^>]*>[\s\S]*?<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY|environment_context|user_instructions)>/gi, "").trim();
+}
+function parseBtwInput(raw) {
+  const s = String(raw || "");
+  if (CLAUDE_CMD_BTW_RE.test(s)) {
+    const am = CLAUDE_CMD_ARGS_RE.exec(s);
+    const body = am ? am[1] : s.replace(/<command-(?:name|message|args)>[\s\S]*?<\/command-(?:name|message|args)>/gi, "");
+    return { isBtw: true, text: unwrapPromptWrappers(body), origin: "slash-btw" };
+  }
+  const cleaned = unwrapPromptWrappers(s), dm = DSH_BTW_ZH_RE.exec(cleaned) || DSH_BTW_EN_RE.exec(cleaned);
+  if (dm) return { isBtw: true, text: dm[1].trim(), origin: "dsh-btw" };
+  const lm = LITERAL_BTW_RE.exec(cleaned);
+  return lm ? { isBtw: true, text: String(lm[1] || "").trim(), origin: "slash-btw" } : { isBtw: false, text: cleaned, origin: "" };
+}
+function stripPrefixes(line) {
+  return String(line || "").split(/\r?\n/, 1)[0].trim().replace(/^(?:[-*+]\s+)?(?:\d+[.)]\s+)?/, "").replace(/^(?:\[[ xX]\]\s+)?(?:(?:TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)?/i, "").replace(/^(?:🤖\s*)?(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?(?:🤖\s*|❓\s*|✍️\s*答[：:]\s*)?/, "").replace(/\s+\^[\w-]+$/, "").trim();
+}
+function extractConceptHint(text, probe, unquoted) {
+  const hm = CONCEPT_HINT_RE.exec(probe) || CONCEPT_HINT_RE.exec(unquoted);
+  const qm = !hm ? QUOTED_CONCEPT_RE.exec(text) : null;
+  const lm = !hm && !qm ? CONCEPT_LEAD_HINT_RE.exec(text) || CONCEPT_LEAD_HINT_RE.exec(probe) || CONCEPT_LEAD_HINT_RE.exec(unquoted) : null;
+  const m = hm || qm || lm;
+  if (!m) return "";
+  let q = m[1].trim().replace(/^[-*+\s「"'`]+/, "").replace(lm ? /^(?:这个|那个|所谓|关于)\s*/i : /^(?:请问|另外|所以|那|这个|那个|帮我看看|关于|你(?:刚才|刚刚)?说的(?:这个|那个)?)\s*/i, "").replace(/[`"'」]+$/g, "").trim();
+  if (lm) q = q.replace(/(?:的?(?:概念|原理|机制|作用)|[呢呀啊吗])+$/, "").trim();
+  return q.length >= 2 && q.length <= 36 ? q : "";
+}
+function pickQueryHint(text, hasConcept, probe, unquoted) {
+  if (hasConcept) {
+    const q = extractConceptHint(text, probe, unquoted);
+    if (q) return q;
+  }
+  const linkM = /\[\[([^\]|#\n]+)(?:[|#][^\]]*)?\]\]/.exec(text);
+  if (linkM && !/^\d{4}[-_]\d{2}[-_]\d{2}$/.test(linkM[1].trim())) return linkM[1].trim().split("/").pop();
+  const tokM = /\b[A-Za-z][A-Za-z0-9_+-]{2,28}\b/.exec(text);
+  if (tokM && !STOP_WORDS.has(tokM[0].toLowerCase())) return tokM[0];
+  const head = text.split(/[；;。！？?\n]/)[0].trim();
+  return head.length > 24 ? head.slice(0, 24) : head;
+}
+var OPEN_TO_CLOSE = { "「": "」", "『": "』", "“": "”", "（": "）", "(": ")", "[": "]" };
+var CLOSE_CHARS = new Set(Object.values(OPEN_TO_CLOSE));
+var stripQuotes = (s) => String(s || "").replace(QUOTE_STRIP_RE, " ").replace(/[「“『][^」”』\n]{24,}$/g, " ").replace(/\s+/g, " ").trim();
+var cleanClause = (s) => String(s || "").replace(META_PAREN_RE, "").trim().replace(LEAD_FILLER_RE, "").replace(POLITE_LEAD_RE, "").trim();
+var isEngDetail = (s) => ENG_CODE_RE.test(s) || ENG_OPS_RE.test(s) || CONTEXT_Q_RE.test(s);
+function splitTopClauses(text) {
+  const out = [], stack = [];
+  let buf = "", inTick = false;
+  const flush = (extra = "") => {
+    if (extra) buf += extra;
+    if (buf.trim()) out.push(buf.trim());
+    buf = "";
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], next = text[i + 1] || "";
+    if (ch === "`") {
+      inTick = !inTick;
+      buf += ch;
+      continue;
+    }
+    if (!inTick) {
+      if (OPEN_TO_CLOSE[ch]) {
+        stack.push(OPEN_TO_CLOSE[ch]);
+        buf += ch;
+        continue;
+      }
+      if (CLOSE_CHARS.has(ch) && stack[stack.length - 1] === ch) {
+        stack.pop();
+        buf += ch;
+        continue;
+      }
+      if (!stack.length) {
+        if (ch === "\n" || (ch === "," || ch === "，") && /^\s*(?:另外|顺便|对了|顺带)/.test(text.slice(i + 1))) {
+          flush();
+          continue;
+        }
+        if ("。！!？?；;".includes(ch) || ch === "." && /\s/.test(next) && !/(?:\bvs|\d)$/i.test(buf)) {
+          flush(ch);
+          continue;
+        }
+      }
+    }
+    buf += ch;
+  }
+  flush();
+  return out;
+}
+function classifyQuestion(rawText, { mode = "transcript", isBtw = false, isSideQuestion = false, customRules = null } = {}) {
+  const parsed = parseBtwInput(rawText), effBtw = Boolean(isBtw || isSideQuestion || parsed.isBtw);
+  const text = parsed.text.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const ig = customRules?.ignore || [], tr = customRules?.triggers || [];
+  if (text.replace(/\s+/g, "").length < 4 || SYSTEM_PREFIX_RE.test(text) || effBtw && TRIVIAL_ACK_RE.test(text)) return null;
+  if (ig.length && matchCustomRule(text, ig)) return null;
+  const clauses = splitTopClauses(text);
+  const wholeCustom = tr.length ? matchCustomRule(text, tr) : null;
+  const jLimit = wholeCustom ? 240 : BELIEF_UPDATE_RE.test(text) || TASTE_CHECK_RE.test(text) ? 140 : 80;
+  if (!effBtw && mode === "journal" && (text.length > jLimit || JOURNAL_META_RE.test(text))) return null;
+  if (!effBtw && mode !== "journal") {
+    const firstClean = cleanClause(clauses[0] || ""), firstUnq = stripQuotes(firstClean);
+    const firstIsQ = (CONCEPT_Q_RE.test(firstUnq) || CONFUSE_Q_RE.test(firstUnq)) && !isEngDetail(firstClean) && !DOC_WRAPPER_RE.test(firstClean);
+    const bullets = (text.match(/(?:^|\s)-\s+|\n\s*(?:\*|\+|\d+[.)])\s+/g) || []).length;
+    if (!firstIsQ && !wholeCustom && (text.length > 36 && DOC_WRAPPER_RE.test(text.slice(0, 140)) || text.length > 1200 || /^[「“]/.test(text) && text.length > 120 || bullets >= 2 && text.length > 160)) return null;
+  }
+  const qClauses = [], plainBtwClauses = [];
+  let customTag = "", hasCustom = false;
+  for (const rawC of clauses) {
+    if (!effBtw && clauses.length >= 4 && text.length > 260 && (/^[「“>#]/.test(rawC) || /\s-\s+/.test(rawC))) break;
+    const c = cleanClause(rawC), unq = stripQuotes(c);
+    if (ig.length && matchCustomRule(c, ig)) continue;
+    const cCustom = tr.length ? matchCustomRule(c, tr) : null;
+    if (cCustom && c.replace(/\s+/g, "").length >= 2) {
+      hasCustom = true;
+      if (!customTag && cCustom.typeTag) customTag = cCustom.typeTag;
+      qClauses.push(c);
+      continue;
+    }
+    if (c.replace(/\s+/g, "").length < 4 || TRIVIAL_ACK_RE.test(c) || BARE_Q_RE.test(c)) continue;
+    if (/^[「“『]/.test(c) && unq.replace(/[?？。！!，,\s]/g, "").length < 2) continue;
+    const cBelief = BELIEF_UPDATE_RE.test(unq), cTaste = TASTE_CHECK_RE.test(unq);
+    const hardEng = ENG_OPS_RE.test(c) || CONTEXT_Q_RE.test(c) || /https?\\?:\/\/|(?:^|[\s「（("'`])(?:~\/|\/(?:Users|home|etc|var|tmp|opt)\/)/.test(c);
+    if (!effBtw && (clauses.length >= 3 || text.length > 140) && RHETORICAL_LEAD_RE.test(c) || (cBelief || cTaste ? hardEng : isEngDetail(c))) continue;
+    const cConcept = CONCEPT_Q_RE.test(unq), cConfuse = CONFUSE_Q_RE.test(unq), cContrast = CONTRAST_Q_RE.test(unq), cHypo = HYPOTHESIS_Q_RE.test(unq);
+    if (TASK_CLAUSE_RE.test(unq) && !cConcept && !cConfuse) continue;
+    if (WORK_STATUS_RE.test(unq) && !cConcept && !cConfuse && !/改之前和改之后|还有人用吗|有什么(?:区别|变化)/.test(unq)) continue;
+    if (cConcept || cConfuse || cContrast || cHypo || cBelief || cTaste) qClauses.push(c);
+    else if (effBtw && !TASK_CLAUSE_RE.test(unq)) plainBtwClauses.push(c);
+  }
+  const kept = qClauses.length ? qClauses : effBtw ? plainBtwClauses : [];
+  if (!kept.length) return null;
+  const finalText = kept.reduce((acc, cur) => acc ? /[。！？；：]$/.test(acc) ? `${acc}${cur}` : `${acc} ${cur}` : cur, "");
+  const unquoted = stripQuotes(finalText), probe = unquoted.slice(0, 600);
+  const hasConcept = CONCEPT_Q_RE.test(unquoted), hasConfuse = CONFUSE_Q_RE.test(unquoted), hasContrast = CONTRAST_Q_RE.test(unquoted), hasHypo = HYPOTHESIS_Q_RE.test(unquoted);
+  const hasBelief = BELIEF_UPDATE_RE.test(unquoted), hasTaste = TASTE_CHECK_RE.test(unquoted);
+  if (!effBtw && mode === "journal" && /[；;。)）]$/.test(finalText) && !/[?？]/.test(finalText) && !JOURNAL_END_Q_RE.test(unquoted) && !hasBelief && !hasTaste && !hasCustom && !/^(?:为什么|为啥|为何|没看懂|看不懂|不太懂|解释一下|讲讲|介绍一下)/.test(unquoted)) return null;
+  const reasons = [effBtw && "btw", hasCustom && "custom", hasConcept && "concept", hasConfuse && "confuse", hasBelief && "belief", hasTaste && "taste", hasContrast && "contrast", hasHypo && "hypothesis"].filter(Boolean);
+  const isP0 = hasConcept || hasConfuse || hasBelief || hasCustom;
+  const baseScore = hasCustom ? 85 : hasConcept || hasConfuse ? 80 : hasBelief ? 75 : hasTaste ? 70 : hasContrast || hasHypo ? 60 : 45;
+  const suggestedType = customTag || (hasBelief || /(?:原以为|误以为|原来不是|不是.{1,16}而是)/.test(probe) ? "#ct/correction" : hasTaste ? "#ct/check" : hasContrast ? "#ct/contrast" : "#ct/term");
+  const conceptHint = hasConcept ? extractConceptHint(finalText, probe, unquoted) : "";
+  return { tier: isP0 ? "P0" : "P1", baseScore, score: baseScore + (effBtw ? BTW_WEIGHT_BONUS : 0), isBtw: effBtw, reasons, conceptHint, queryHint: pickQueryHint(finalText, hasConcept, probe, unquoted), suggestedType, text: finalText };
+}
+function safeLineSrc(relPath, lineStr, lineNo) {
+  const bm = /\s\^([\w-]+)\s*$/.exec(lineStr || "");
+  return bm && !INTERNAL_ID_RE.test(bm[1]) ? `${relPath}#^${bm[1]}` : `${relPath}#L${lineNo}`;
+}
+function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, privateRe = null, customRules = null } = {}) {
+  const content = String(raw || "");
+  if (/^---\r?\n[\s\S]*?\bprivate\s*:\s*true\b[\s\S]*?\r?\n---/.test(content)) return [];
+  const lines = content.split(/\r?\n/), out = [], ig = customRules?.ignore || [];
+  const outOfRange = (d) => startDate && d < startDate || endDate && d > endDate;
+  let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
+  const indentOf = (l) => (l.match(/^\s*/)?.[0] || "").replace(/\t/g, "    ").length;
+  const collectAnswer = (startIdx, baseIndent, { stopOnMarkers = false } = {}) => {
+    const ans = [];
+    let k = startIdx + 1, subFence = null, hasPriv = false;
+    while (k < lines.length) {
+      const nl = lines[k], nfm = /^\s*(`{3,}|~{3,})/.exec(nl);
+      if (nfm) {
+        if (subFence === null) subFence = nfm[1][0];
+        else if (subFence === nfm[1][0]) subFence = null;
+        k++;
+        continue;
+      }
+      if (!nl.trim()) {
+        k++;
+        continue;
+      }
+      if (subFence === null && indentOf(nl) <= baseIndent) break;
+      if (subFence === null && (AI_HEAD_RE.test(nl) || stopOnMarkers && (EXPLICIT_CHILD_RE.test(nl) || CARD_OR_CLOZE_RE.test(nl)))) break;
+      if (privateRe && privateRe.test(nl)) hasPriv = true;
+      if (subFence === null && BTW_LOG_RE.test(nl)) {
+        k++;
+        continue;
+      }
+      ans.push(subFence === null ? nl.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim() : nl.trimEnd());
+      k++;
+    }
+    return { answer: ans.filter(Boolean).join("\n"), hasPriv, endIdx: k - 1 };
+  };
+  const push = (seed, line, ln, d, obj) => out.push({
+    key: deltaKey(seed),
+    projects: [],
+    seen: 1,
+    src: safeLineSrc(relPath, line, ln),
+    date: d,
+    answer: "",
+    prevAsk: "",
+    ...obj
+  });
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], fm = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fm) {
+      if (fence === null) fence = fm[1][0];
+      else if (fence === fm[1][0]) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    if (/<!--\s*agent-deck:layout:start\s*-->/i.test(line)) {
+      inLayout = true;
+      continue;
+    }
+    if (/<!--\s*agent-deck:layout:end\s*-->/i.test(line)) {
+      inLayout = false;
+      aiIndent = -1;
+      privIndent = -1;
+      continue;
+    }
+    if (inLayout && !includeAiRounds) continue;
+    const isList = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), w = indentOf(line);
+    if (privIndent >= 0) {
+      if (!line.trim() || w > privIndent) continue;
+      privIndent = -1;
+    }
+    if (privateRe && isList && privateRe.test(line)) {
+      privIndent = w;
+      continue;
+    }
+    if (aiIndent >= 0) {
+      if (isList && w > aiIndent) {
+        if (includeAiRounds && !outOfRange(fileDate)) {
+          const rm = AI_ROUND_RE.exec(line), cls2 = rm && classifyQuestion(rm[1], { mode: "transcript", customRules });
+          if (cls2) push(`ai
+${relPath}
+${cls2.text}`, line, i + 1, fileDate, {
+            tier: cls2.tier,
+            baseScore: cls2.baseScore,
+            score: cls2.score,
+            isBtw: cls2.isBtw,
+            source: "journal:ai-round",
+            reasons: cls2.reasons,
+            conceptHint: cls2.conceptHint,
+            query: cls2.queryHint,
+            text: redactText(cls2.text, 600),
+            answer: redactText(rm[2] || "", 400),
+            suggestedType: cls2.suggestedType
+          });
+        }
+        continue;
+      }
+      if (!isList && line.trim() && w > 0) continue;
+      aiIndent = -1;
+    }
+    if (inLayout) {
+      if (!outOfRange(fileDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
+      continue;
+    }
+    if (digestMode && (isList && w <= digestIndent || !isList && /^\S/.test(line))) digestMode = false;
+    const dh = DIGEST_HEAD_RE.exec(line);
+    if (dh) {
+      digestMode = true;
+      digestIndent = w;
+      const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
+      digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
+      continue;
+    }
+    if (digestMode && isList && w > digestIndent) {
+      const wantDate = digestOrigin || fileDate;
+      if (!outOfRange(wantDate)) {
+        const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
+        const sub = collectAnswer(i, w);
+        if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest
+${relPath}
+${qText}`, line, i + 1, wantDate, {
+          tier: "P0",
+          baseScore: 90,
+          score: 90,
+          isBtw: false,
+          source: "journal:digest",
+          reasons: ["digest"],
+          query: pickQueryHint(qText, false, qText, qText),
+          text: redactText(qText, 600),
+          answer: redactText(sub.answer, 400),
+          suggestedType: "#ct/term"
+        });
+        i = sub.endIdx;
+      }
+      continue;
+    }
+    if (outOfRange(fileDate) || !isList) continue;
+    if (AI_HEAD_RE.test(line)) {
+      aiIndent = w;
+      continue;
+    }
+    if (CARD_OR_CLOZE_RE.test(line) || BTW_LOG_RE.test(line)) continue;
+    const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body);
+    const isQMark = /^\s*(?:[-*+]|\d+[.)])\s+❓(?:\s|$)/.test(line), isAns = /^\s*(?:[-*+]|\d+[.)])\s+✍️\s*答[：:]/.test(line);
+    if (termM || verifyM || isQMark || isAns) {
+      if (ig.length && matchCustomRule(body, ig)) continue;
+      const baseScore = isAns ? 65 : 100;
+      const sub = collectAnswer(i, w, { stopOnMarkers: true });
+      if (!sub.hasPriv) push(`marker
+${relPath}
+${body}`, line, i + 1, fileDate, {
+        tier: isAns ? "P1" : "P0",
+        baseScore,
+        score: baseScore,
+        isBtw: false,
+        source: "journal:marker",
+        reasons: [termM ? "termFix" : verifyM ? "verify" : isQMark ? "qMark" : "userAns"],
+        query: termM ? termM[1].trim() : pickQueryHint(body, false, body, body),
+        text: redactText(body, 600),
+        answer: redactText(sub.answer, 400),
+        suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term"
+      });
+      i = sub.endIdx;
+      continue;
+    }
+    const cls = classifyQuestion(body, { mode: "journal", customRules });
+    if (cls) {
+      const sub = collectAnswer(i, w, { stopOnMarkers: true });
+      if (!sub.hasPriv) push(`jq
+${relPath}
+${cls.text}`, line, i + 1, fileDate, {
+        tier: cls.tier,
+        baseScore: cls.baseScore,
+        score: cls.score,
+        isBtw: cls.isBtw,
+        source: "journal:question",
+        reasons: cls.reasons,
+        conceptHint: cls.conceptHint,
+        query: cls.queryHint,
+        text: redactText(cls.text, 600),
+        answer: redactText(sub.answer, 400),
+        suggestedType: cls.suggestedType
+      });
+      i = sub.endIdx;
+    }
+  }
+  return out;
+}
+function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "" } = {}) {
+  const fmM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(raw || ""));
+  if (!fmM) return null;
+  const fm = fmM[1], body = fmM[2].trim();
+  if (!body || /^\s*private\s*:\s*true\b/m.test(fm)) return null;
+  const status = /^\s*status\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
+  if (status === "rejected" || status === "superseded") return null;
+  const verdict = /^\s*verdict\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
+  const kind = /^\s*kind\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "", isRefuted = verdict === "refuted";
+  if (!isRefuted && kind !== "lesson" && kind !== "pattern") return null;
+  const d = /^\s*(?:statusAt|updatedAt|createdAt|date)\s*:\s*["']?(\d{4}-\d{2}-\d{2})/m.exec(fm)?.[1] || "";
+  if (d && (memoryStart && d < memoryStart || endDate && d > endDate)) return null;
+  const proj = /^\s*project\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || "";
+  const id = /^\s*id\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || deltaKey(`dream
+${relPath}`);
+  const firstLine = body.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#")) || body;
+  if (!isRefuted && DREAM_AI_CODE_RE.test(firstLine)) return null;
+  const baseScore = isRefuted ? 100 : 35;
+  return {
+    key: id,
+    tier: isRefuted ? "P0" : "P2",
+    baseScore,
+    score: baseScore,
+    isBtw: false,
+    source: "dream",
+    reasons: [isRefuted ? "refuted" : "dream"],
+    projects: proj ? [proj] : [],
+    seen: 1,
+    src: `${relPath}#L1`,
+    date: d || endDate,
+    query: pickQueryHint(firstLine, false, firstLine, firstLine),
+    text: redactText(firstLine, 600),
+    answer: "",
+    prevAsk: "",
+    suggestedType: isRefuted ? "#ct/correction" : "#ct/check"
+  };
+}
+function parseDismissedKeys(raw) {
+  const out = /* @__PURE__ */ new Set();
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    const m = DISMISSED_RE.exec(line);
+    if (m) out.add(m[2]);
+  }
+  return out;
+}
+function parsePendingKeys(raw) {
+  const out = /* @__PURE__ */ new Set();
+  for (const seg of splitFenceSegments(raw)) if (!seg.fenced) for (const line of seg.lines) {
+    const k = parseCwMeta(line).key;
+    if (k) out.add(k);
+  }
+  return out;
+}
+function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new Set(), pendingKeys = /* @__PURE__ */ new Set(), promotedKeys = /* @__PURE__ */ new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
+  let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0;
+  const filtered = [];
+  for (const it of rawItems || []) {
+    if (!it?.key) continue;
+    if (dismissedKeys.has(it.key)) {
+      skippedDismissed++;
+      continue;
+    }
+    if (promotedKeys.has(it.key)) {
+      skippedPromoted++;
+      continue;
+    }
+    if (pendingKeys.has(it.key)) {
+      skippedPending++;
+      continue;
+    }
+    filtered.push({ ...it, _tok: tokenize(it.text), _dates: new Set(it.date ? [it.date] : []) });
+  }
+  const cmp = (a, b) => b.score - a.score || (b.isBtw ? 1 : 0) - (a.isBtw ? 1 : 0) || String(b.date || "").localeCompare(String(a.date || "")) || String(a.key).localeCompare(String(b.key));
+  filtered.sort(cmp);
+  const deduped = [];
+  for (const it of filtered) {
+    const dup = deduped.find((ex) => {
+      if (ex.key === it.key) return true;
+      if (it._tok.size < 2 || !ex._tok.size) return false;
+      let inter = 0;
+      for (const t2 of it._tok) if (ex._tok.has(t2)) inter++;
+      return inter / (it._tok.size + ex._tok.size - inter) >= 0.65;
+    });
+    if (!dup) {
+      deduped.push(it);
+      continue;
+    }
+    dup.isBtw = Boolean(dup.isBtw || it.isBtw);
+    for (const r of it.reasons || []) if (!dup.reasons.includes(r)) dup.reasons.push(r);
+    for (const pr of it.projects || []) if (!dup.projects.includes(pr)) dup.projects.push(pr);
+    if (it.date) dup._dates.add(it.date);
+    dup.seen = Math.max(dup.seen || 1, dup._dates.size);
+    dup.baseScore = Math.max(dup.baseScore || 0, it.baseScore || 0);
+    dup.score = Math.min(130, dup.baseScore + (dup.isBtw ? BTW_WEIGHT_BONUS : 0) + Math.min(3, Math.max(0, dup.seen - 1)) * 10);
+    if (!dup.answer && it.answer) dup.answer = it.answer;
+    if (!dup.prevAsk && it.prevAsk) dup.prevAsk = it.prevAsk;
+    if (!dup.parentTitle && it.parentTitle) {
+      dup.parentTitle = it.parentTitle;
+      dup.parentSid = it.parentSid || dup.parentSid || "";
+    }
+    if (dup.tier !== "P0" && it.tier === "P0") dup.tier = "P0";
+  }
+  deduped.sort(cmp);
+  const p2 = deduped.filter((c) => c.tier === "P2"), primary = deduped.filter((c) => c.tier !== "P2");
+  const dreamSlots = Math.min(dreamQuota, p2.length, maxCandidates);
+  const picked = [...primary.slice(0, Math.max(0, maxCandidates - dreamSlots)), ...p2.slice(0, dreamSlots)];
+  const indexed = picked.length && existingCards.length ? indexExistingCards(existingCards) : [];
+  const clean = picked.map(({ _tok, _dates, ...c }) => {
+    const hit = indexed.length ? findExistingCardMatch(c, _tok, indexed) : null;
+    return { ...c, hasCard: !!hit, existingCardRef: hit ? hit.ref : "", existingCardText: hit ? hit.card.text : "", existingCardMatch: hit ? hit.matchKind : "" };
+  });
+  return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending } };
+}
 
 // src/i18n.js
 var STR = {
@@ -330,7 +1375,6 @@ var STR = {
     ankiOn: "Anki 开着",
     ankiOff: "Anki 没开",
     cardDeleted: "Anki 没接受（卡可能删了）",
-    sCards: "抽卡",
     sJournal: "日记文件夹",
     sJournalD: "留空 = 跟着核心插件「日记」的文件夹和日期格式。日记里的卡按日记日期算新增时间，别的笔记按文件建立时间",
     sExclude: "不参与的文件夹 / 文件",
@@ -426,7 +1470,6 @@ var STR = {
     sTest: "测试连接",
     sTestOk: "连上了（{ms} 毫秒）",
     sTestFail: "连不上：{e}",
-    sFx: "作答反馈",
     sSound: "提示音",
     sSoundD: "答对一小段往上走的音，答错往下走；揭开、去掉卡片也各有一声。Web Audio 现场合成",
     sAnim: "小烟花",
@@ -434,7 +1477,6 @@ var STR = {
     sVol: "音量",
     sVolD: "0 = 静音",
     sTry: "试听",
-    sCog: "认知增量（Cognitive Delta）",
     sCardTypes: "卡片类型",
     sCardTypesD: "一行一类：「显示名：#ct/标签」。卡片本身或上层母块带该标签时归这一类",
     sTypeBoost: "按卡型调权重",
@@ -451,7 +1493,6 @@ var STR = {
     playModeDisabled: "请先在设置 → 游戏模式（Play）中开启",
     playTipOn: "当前为游戏模式（Play），点一下切回正常模式",
     playTipOff: "当前为正常模式（Classic），点一下切到游戏模式",
-    sPlay: "游戏模式（Play）",
     sGamify: "启用游戏模式开关",
     sGamifyD: "开启后顶栏显示 ✦ 切换键，随时在正常刷卡与游戏手感间无损切换；不影响排程与笔记",
     sFxPack: "游戏模式音色包",
@@ -555,7 +1596,6 @@ var STR = {
     tutorNoKey: "还没配置内置 AI 接口密钥（支持 OpenAI 兼容 / Claude / Gemini，或本机 Ollama）。",
     tutorOpenSettings: "去设置填写",
     tutorErr: "追问请求失败：{e}",
-    sTutor: "Socratic Tutor（刷卡追问）",
     sTutorEngine: "追问方式",
     sTutorEngineD: "检测到已安装 Agent Deck：默认优先派发给它完整运行 Socratic Tutor；也可切为面板内直连大模型追问",
     sTutorNoDeckD: "未检测到 Agent Deck：点击卡片上的「追问 (T)」将直接在当前卡片下方开启内置 Socratic Tutor 对话",
@@ -594,7 +1634,7 @@ var STR = {
     harvestConfirmReset: "已保留你的修改；再点一次切换模板会覆盖当前内容",
     harvestHide: "收起",
     harvestExpand: "展开扫描",
-    harvestHasCard: "已有卡：{r}",
+    harvestHasCard: "旧卡复发：{r}",
     harvestPrevQ: "前问：{q}",
     harvestParentTask: "主任务：{t}",
     harvestNoBtwAns: "该客户端历史仅记录了提问，未落盘回答",
@@ -612,13 +1652,95 @@ var STR = {
     reasonConfuse: "困惑",
     reasonContrast: "辨析",
     reasonHypothesis: "校验",
+    reasonBelief: "信念更新",
+    reasonTaste: "品味红线",
+    reasonCustom: "自定义规则",
     reasonDigest: "昨天的问题",
     reasonTermFix: "术语更正",
     reasonVerify: "验收",
     reasonQMark: "❓",
     reasonUserAns: "✍️",
     reasonRefuted: "被推翻",
-    reasonDream: "Dream"
+    reasonDream: "Dream",
+    harvestPromoteNow: "直接收进",
+    editDraftBtn: "编辑",
+    saveDraftBtn: "保存",
+    saveAndPromote: "保存并收进",
+    draftUpdated: "已更新草稿 ",
+    replaceCardBtn: "替换原卡",
+    cardReplaced: "已替换原卡 ",
+    queueTutor: "加入 Tutor 队列",
+    queueTutorShort: "稍后追问",
+    queuedTutorMsg: "已加入 Tutor 队列 ",
+    tutorAddPlaceholder: "输入想弄懂的概念或问题，回车开始追问…",
+    tutorAddBtn: "加入",
+    tutorManualAdd: "手动加入",
+    manualCapture: "随手捕获",
+    cmdSendTutor: "将当前行 / 选中内容加入 Tutor 追问",
+    cmdSendInbox: "将当前行 / 选中内容存为候诊室草稿",
+    cmdEmptyLine: "当前行和选区都是空的",
+    sGrpCore: "核心刷卡与排程模式",
+    sGrpDelta: "Cognitive Delta 认知增量工作流",
+    sGrpTutor: "Socratic Tutor（刷卡追问）",
+    sGrpPlay: "声音、动效与 Play 体验",
+    sGrpAdv: "权重、语言卡、进阶排程与同步",
+    sCogPreset: "一键开启 Cognitive Delta 工作流",
+    sCogPresetD: "自动配置 `Card Inbox` 目录与 4 类 `#ct/*` 标签（不改动现有卡片或笔记）",
+    sCogPresetBtn: "一键配置预设",
+    sWeeklyBudget: "每周收进上限提醒",
+    sWeeklyBudgetD: "用于保护消化带宽的柔和周预算（0 = 关闭提醒）",
+    sDeltaTriggers: "自定义触发词 / 正则",
+    sDeltaTriggersD: "扫描日记与对话时额外抓取（每行一条或逗号分隔；支持 `#ct/check: 词` 与 `/正则/iu`）",
+    sDeltaIgnore: "自定义忽略词 / 正则",
+    sDeltaIgnoreD: "命中这些词或 `/正则/iu` 的条目一律跳过（优先级高于触发词与 /btw）",
+    sDeltaRuleBad: "规则中有无效或过长的正则（已忽略）：{r}",
+    harvestRevisitTutor: "回炉追问",
+    wildLapseReason: "现实复发（已有旧卡）",
+    nudgeDueBtn: "提前复习",
+    nudgedDueMsg: "已将该卡调回今日待复习 ",
+    nudgeAlreadyDue: "这张卡今天已在待复习队列里",
+    wildLapseKickoff: "我有这张旧卡，但在真实场景里又问了一遍这个问题。请先对比我之前的盲区，帮我诊断为什么没迁移出来。",
+    lapseCardMissing: "暂未定位到原卡块，已改为在对话中梳理断点（可存新草稿）",
+    scenarioBtn: "场景考我",
+    scenarioTip: "针对成熟卡出 1 个没见过的新场景或反例，检验迁移判断力",
+    scenarioKickoff: "请针对这张卡出 1 个我没见过的新场景或带隐蔽坑的变体，考考我能不能迁移判断。",
+    tutorScenarioReason: "成熟卡场景迁移校验",
+    retireObsolete: "已过时 / AI 可代劳（退卡）",
+    retiredObsoleteMsg: "已归档为过时退卡 ",
+    markHelped: "现实用上了 ★",
+    markedHelpedMsg: "已记录 1 次现实派上用场 ★ ",
+    helpedBadgeTip: "已在真实工作/决策中派上用场 {n} 次",
+    inboxAddPlaceholder: "随手记一条疑问/结论入待审（支持 `原以为 → 实际是`，回车保存）",
+    inboxBeliefToggle: "反转",
+    inboxBeliefBefore: "原以为…",
+    inboxBeliefAfter: "实际是…",
+    budgetLabel: "本周已收 {n} / {max} 张",
+    budgetFull: "· 接近饱和，优先选能改变判断的卡，或合并淘汰旧卡",
+    pasteChatBtn: "粘贴 AI 对话",
+    pasteChatPh: "粘贴与 ChatGPT / Claude / Gemini 等工具的对话或关键段落…",
+    pasteDeepAiBtn: "AI 深度挖掘（1–3 条）",
+    pasteLocalBtn: "本地规则提取",
+    pasteCopyPromptBtn: "复制深挖 Prompt",
+    pasteEmpty: "请先粘贴一段对话内容",
+    pasteNoHits: "未命中触发规则，可改用「AI 深度挖掘」",
+    pasteFound: "从粘贴对话里提取了 {n} 条候选",
+    pasteAiSaved: "AI 深挖得到 {n} 条高 Alpha 草稿：",
+    pasteSaveAll: "全部存入候诊室",
+    mergeToggleBtn: "合并多卡",
+    mergeCancelBtn: "退出合并",
+    mergeAddCard: "加入合并篮",
+    mergeAddedMsg: "已加入 Inbox「合并篮」",
+    mergeBasketFull: "合并篮最多放 5 张卡片",
+    mergeBasketDup: "这张卡已在合并篮里",
+    mergeNeedTwo: "请至少勾选 2 条待审草稿，或在刷卡右键选「加入合并篮」",
+    mergeAiBtn: "AI 压成 1 张原则卡",
+    mergeTplBtn: "模板合并",
+    mergeCopyBtn: "复制合并 Prompt",
+    mergeClearSrc: "合并后移除所选待审草稿",
+    mergeRetireCards: "合并后退掉所选旧卡（记为已合并）",
+    mergeDoneMsg: "已合并并生成 1 张原则卡 ",
+    mergeBasketLabel: "来自刷卡篮子 {n} 张",
+    mergeClearBasket: "清空篮子"
   },
   en: {
     viewTitle: "Card Walk",
@@ -800,7 +1922,6 @@ var STR = {
     ankiOn: "Anki running",
     ankiOff: "Anki not running",
     cardDeleted: "Anki did not accept it (card deleted?)",
-    sCards: "Drawing cards",
     sJournal: "Journal folder",
     sJournalD: "Leave empty to follow the core Daily notes folder and date format. Cards in journals are dated by the journal date, others by file creation time.",
     sExclude: "Excluded folders / files",
@@ -896,7 +2017,6 @@ var STR = {
     sTest: "Test connection",
     sTestOk: "Connected ({ms} ms)",
     sTestFail: "Failed: {e}",
-    sFx: "Feedback",
     sSound: "Sounds",
     sSoundD: "A rising chime for Good / Easy, a falling one for Again / Hard, plus small sounds for reveal and remove. Synthesized with Web Audio.",
     sAnim: "Sparks",
@@ -904,7 +2024,6 @@ var STR = {
     sVol: "Volume",
     sVolD: "0 = mute",
     sTry: "Preview",
-    sCog: "Cognitive Delta",
     sCardTypes: "Card types",
     sCardTypesD: "One per line: “Name: #ct/tag”. Matches on the card line or its parent chain.",
     sTypeBoost: "Weight by card type",
@@ -921,7 +2040,6 @@ var STR = {
     playModeDisabled: "Enable Play mode in Settings first",
     playTipOn: "Play mode active — click to switch back to Classic",
     playTipOff: "Classic mode — click to switch to Play mode",
-    sPlay: "Play mode",
     sGamify: "Enable Play mode toggle",
     sGamifyD: "Shows a ✦ toggle in the header to switch losslessly between Classic and Play; scheduling and notes stay untouched",
     sFxPack: "Play sound pack",
@@ -1025,7 +2143,6 @@ var STR = {
     tutorNoKey: "Built-in Tutor needs an API key (OpenAI-compatible / Claude / Gemini, or a local Ollama URL).",
     tutorOpenSettings: "Open settings",
     tutorErr: "Tutor request failed: {e}",
-    sTutor: "Socratic Tutor",
     sTutorEngine: "Tutor mode",
     sTutorEngineD: "Agent Deck is installed: Auto dispatches to it for full Socratic Tutor sessions, or switch to the built-in inline chat",
     sTutorNoDeckD: "Agent Deck is not installed: clicking Tutor (T) on any card opens the built-in Socratic Tutor drawer directly",
@@ -1064,7 +2181,7 @@ var STR = {
     harvestConfirmReset: "Edits kept; click again to reset draft to template",
     harvestHide: "Hide",
     harvestExpand: "Show harvest",
-    harvestHasCard: "Has card: {r}",
+    harvestHasCard: "Re-asked card: {r}",
     harvestPrevQ: "Prev: {q}",
     harvestParentTask: "Parent: {t}",
     harvestNoBtwAns: "Client history stored question only (no answer recorded)",
@@ -1082,13 +2199,95 @@ var STR = {
     reasonConfuse: "Confused",
     reasonContrast: "Contrast",
     reasonHypothesis: "Check",
+    reasonBelief: "Belief update",
+    reasonTaste: "Taste / rule",
+    reasonCustom: "Custom rule",
     reasonDigest: "Yesterday",
     reasonTermFix: "Term fix",
     reasonVerify: "Verify",
     reasonQMark: "❓",
     reasonUserAns: "✍️",
     reasonRefuted: "Refuted",
-    reasonDream: "Dream"
+    reasonDream: "Dream",
+    harvestPromoteNow: "Promote now",
+    editDraftBtn: "Edit",
+    saveDraftBtn: "Save",
+    saveAndPromote: "Save & promote",
+    draftUpdated: "Draft updated ",
+    replaceCardBtn: "Replace card",
+    cardReplaced: "Card replaced ",
+    queueTutor: "Add to Tutor queue",
+    queueTutorShort: "Queue Tutor",
+    queuedTutorMsg: "Added to Tutor queue ",
+    tutorAddPlaceholder: "Type a concept or question, Enter to tutor…",
+    tutorAddBtn: "Add",
+    tutorManualAdd: "Manual",
+    manualCapture: "Captured",
+    cmdSendTutor: "Send line / selection to Socratic Tutor",
+    cmdSendInbox: "Save line / selection to Inbox draft",
+    cmdEmptyLine: "Current line and selection are empty",
+    sGrpCore: "Core Review & Scheduler",
+    sGrpDelta: "Cognitive Delta Workflow",
+    sGrpTutor: "Socratic Tutor",
+    sGrpPlay: "Audio, Visuals & Play Mode",
+    sGrpAdv: "Weights, Language, Advanced & Sync",
+    sCogPreset: "One-click Cognitive Delta setup",
+    sCogPresetD: "Fill default `Card Inbox` folder and 4 `#ct/*` card types without touching existing notes",
+    sCogPresetBtn: "Enable preset",
+    sWeeklyBudget: "Weekly promote budget",
+    sWeeklyBudgetD: "Gentle weekly cap in Inbox to protect attention bandwidth (0 = off)",
+    sDeltaTriggers: "Custom triggers / regex",
+    sDeltaTriggersD: "Extra words or `/regex/iu` to harvest from notes & chats (line or comma-separated; supports `#ct/check: word`)",
+    sDeltaIgnore: "Custom ignore rules / regex",
+    sDeltaIgnoreD: "Skip lines matching these words or `/regex/iu` (overrides triggers & /btw)",
+    sDeltaRuleBad: "Ignored invalid or oversized regex in rules: {r}",
+    harvestRevisitTutor: "Revisit in Tutor",
+    wildLapseReason: "Re-asked in real work",
+    nudgeDueBtn: "Review sooner",
+    nudgedDueMsg: "Moved card back to today's queue ",
+    nudgeAlreadyDue: "Already due in today's queue",
+    wildLapseKickoff: "I already had this card, yet asked it again in real work. Contrast my prior mental model with the new context and find why transfer failed.",
+    lapseCardMissing: "Original card block not found; opened Tutor chat to draft a fresh insight instead",
+    scenarioBtn: "Test transfer",
+    scenarioTip: "Test this mature card with an unseen scenario or subtle failure case",
+    scenarioKickoff: "Test my transfer on this card using 1 unseen practical scenario or subtle failure case.",
+    tutorScenarioReason: "Mature card transfer check",
+    retireObsolete: "Obsolete / AI handles now (Drop card)",
+    retiredObsoleteMsg: "Retired as obsolete ",
+    markHelped: "Helped in real work ★",
+    markedHelpedMsg: "Logged 1 real-world hit ★ ",
+    helpedBadgeTip: "Marked useful in real work {n} time(s)",
+    inboxAddPlaceholder: "Quick note to Inbox (supports `thought X -> actually Y`, Enter)",
+    inboxBeliefToggle: "Flip",
+    inboxBeliefBefore: "Thought…",
+    inboxBeliefAfter: "Actually…",
+    budgetLabel: "Promoted {n} / {max} this 7d",
+    budgetFull: "· Near cap — prioritize decision-changing cards or consolidate old ones",
+    pasteChatBtn: "Paste AI chat",
+    pasteChatPh: "Paste a ChatGPT / Claude / Gemini conversation or key excerpt…",
+    pasteDeepAiBtn: "AI deep extract (1–3)",
+    pasteLocalBtn: "Local rule extract",
+    pasteCopyPromptBtn: "Copy deep prompt",
+    pasteEmpty: "Paste some conversation text first",
+    pasteNoHits: "No rule matches — try “AI deep extract”",
+    pasteFound: "Extracted {n} candidate(s) from pasted chat",
+    pasteAiSaved: "AI mined {n} high-Alpha draft(s):",
+    pasteSaveAll: "Save all to Inbox",
+    mergeToggleBtn: "Consolidate",
+    mergeCancelBtn: "Cancel merge",
+    mergeAddCard: "Add to merge basket",
+    mergeAddedMsg: "Added card to Inbox merge basket",
+    mergeBasketFull: "Merge basket holds at most 5 cards",
+    mergeBasketDup: "Card is already in merge basket",
+    mergeNeedTwo: "Select at least 2 Inbox drafts, or use “Add to merge basket” on walk cards",
+    mergeAiBtn: "AI condense to 1 card",
+    mergeTplBtn: "Template merge",
+    mergeCopyBtn: "Copy merge prompt",
+    mergeClearSrc: "Remove selected drafts after merge",
+    mergeRetireCards: "Uncard selected walk cards as merged",
+    mergeDoneMsg: "Consolidated into 1 principle card ",
+    mergeBasketLabel: "{n} walk card(s) in basket",
+    mergeClearBasket: "Clear basket"
   }
 };
 var getLang = () => "en";
@@ -1111,170 +2310,6 @@ function ago(ts) {
 
 // src/anki.js
 var import_obsidian = require("obsidian");
-
-// src/card-meta.js
-var CT_TAG_STRIP_RE = /[ \t]*#ct\/[a-z0-9-]+(?![\w-])/gi;
-var CW_COMMENT_STRIP_RE = /[ \t]*<!--\s*cw:[\s\S]*?-->/gi;
-var CW_ALLOWED_KEYS = /* @__PURE__ */ new Set(["src", "cool", "seen", "reason", "key"]);
-var CT_TAG_FIND_RE = /(?:^|[\s(（「"'\x5b])(#ct\/[a-z0-9-]+)(?![\w-])/gi;
-var CW_COMMENT_FIND_RE = /<!--\s*cw:([\s\S]*?)-->/g;
-var FENCE_RE = /^\s*(`{3,}|~{3,})/;
-function splitFenceSegments(text) {
-  const lines = String(text ?? "").split("\n");
-  const segs = [];
-  let buf = [], inFence = false, fenceChar = "", fenceLen = 0;
-  const flush = (fenced) => {
-    if (buf.length) {
-      segs.push({ fenced, lines: buf });
-      buf = [];
-    }
-  };
-  for (const line of lines) {
-    const m = line.match(FENCE_RE);
-    if (!inFence && m) {
-      flush(false);
-      inFence = true;
-      fenceChar = m[1][0];
-      fenceLen = m[1].length;
-      buf.push(line);
-    } else if (inFence && m && m[1][0] === fenceChar && m[1].length >= fenceLen && /^\s*$/.test(line.slice(m[0].length))) {
-      buf.push(line);
-      flush(true);
-      inFence = false;
-    } else {
-      buf.push(line);
-    }
-  }
-  flush(inFence);
-  return segs;
-}
-function mapNonFenced(text, fn) {
-  return splitFenceSegments(text).map((seg) => seg.fenced ? seg.lines.join("\n") : fn(seg.lines.join("\n"))).join("\n");
-}
-function parseCardTypes(raw) {
-  const out = [];
-  for (const row of String(raw || "").split(/\r?\n/)) {
-    const line = row.trim();
-    if (!line) continue;
-    const m = line.match(/^([^:：]+)[:：]\s*(.+)$/);
-    if (!m) continue;
-    const name = m[1].trim();
-    let tag = m[2].trim().toLowerCase();
-    if (tag.startsWith("ct/")) tag = "#" + tag;
-    if (!name || !/^#ct\/[a-z0-9-]+$/.test(tag)) continue;
-    out.push({ name, tag });
-  }
-  return out;
-}
-function detectCardType(lines, chainLines, rules) {
-  if (!rules?.length || !chainLines?.length) return null;
-  for (const idx of chainLines) {
-    const text = lines[idx];
-    if (!text) continue;
-    const tags = /* @__PURE__ */ new Set();
-    for (const m of text.matchAll(CT_TAG_FIND_RE)) tags.add(m[1].toLowerCase());
-    if (!tags.size) continue;
-    const hit = rules.find((r) => tags.has(r.tag));
-    if (hit) return hit;
-  }
-  return null;
-}
-function parseCwMeta(text) {
-  const s = String(text ?? "");
-  if (!s.includes("<!--")) return {};
-  const meta = {};
-  const nonFenced = splitFenceSegments(s).filter((x) => !x.fenced).map((x) => x.lines.join("\n")).join("\n");
-  for (const m of nonFenced.matchAll(CW_COMMENT_FIND_RE)) {
-    for (const part of m[1].split(";")) {
-      const eq = part.indexOf("=");
-      if (eq <= 0) continue;
-      const k = part.slice(0, eq).trim();
-      if (!CW_ALLOWED_KEYS.has(k) || k in meta) continue;
-      meta[k] = part.slice(eq + 1).trim().replace(/%3B/gi, ";");
-    }
-  }
-  return meta;
-}
-var tidyStrippedLines = (s) => s.split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n");
-function stripCwMeta(text) {
-  const s = String(text ?? "");
-  return s.includes("<!--") ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CW_COMMENT_STRIP_RE, ""))) : s;
-}
-function stripCtTags(text) {
-  const s = String(text ?? "");
-  return /#ct\//i.test(s) ? mapNonFenced(s, (chunk) => tidyStrippedLines(chunk.replace(CT_TAG_STRIP_RE, ""))) : s;
-}
-function stripCognitiveMarks(text) {
-  return stripCtTags(stripCwMeta(text));
-}
-var isTutorQueueLine = (line) => /^\s*-\s+\[\s\]\s+.*(?:^|\s)#ct\/tutor(?![\w-])/i.test(String(line || ""));
-var SESSION_SRC_RE = /^(agy|antigravity|claude|codex|dsh|workbuddy|opencode|qoder|hermes|minimax|qwenwork|teleagent|cursor|trae|grokbot|t3code|cindy|orca|muse|kimicode|doubaowork|gemini|chatcut):([^#]+)(?:#(.+))?$/i;
-function parseSrcRef(src) {
-  const s = String(src || "").trim();
-  if (!s) return null;
-  const sm = s.match(SESSION_SRC_RE);
-  if (sm) {
-    return { kind: "session", client: sm[1].toLowerCase(), sid: sm[2], loc: sm[3] || "", raw: s };
-  }
-  const blockMatch = s.match(/^(.+?)#\^([\w-]+)$/);
-  if (blockMatch) {
-    return { kind: "vault", path: blockMatch[1].trim(), blockId: blockMatch[2], line: null, raw: s };
-  }
-  const lineMatch = s.match(/^(.+?)#L(\d+)$/i);
-  if (lineMatch) {
-    return { kind: "vault", path: lineMatch[1].trim(), blockId: null, line: Math.max(0, Number(lineMatch[2]) - 1), raw: s };
-  }
-  return { kind: "vault", path: s, blockId: null, line: null, raw: s };
-}
-function parseIsoUtc(iso) {
-  const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return NaN;
-  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  const d = new Date(ms);
-  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return NaN;
-  return ms;
-}
-function shiftIsoDay(iso, deltaDays) {
-  const ms = parseIsoUtc(iso);
-  if (!Number.isFinite(ms)) return "";
-  const d = new Date(ms + Number(deltaDays || 0) * 864e5);
-  return [
-    String(d.getUTCFullYear()).padStart(4, "0"),
-    String(d.getUTCMonth() + 1).padStart(2, "0"),
-    String(d.getUTCDate()).padStart(2, "0")
-  ].join("-");
-}
-function diffIsoDays(fromIso, toIso) {
-  const a = parseIsoUtc(fromIso), b = parseIsoUtc(toIso);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
-  return Math.round((b - a) / 864e5);
-}
-function setCwCool(line, nextIso) {
-  const s = String(line || "");
-  if (/<!--\s*cw:[\s\S]*?-->/.test(s)) {
-    return s.replace(/<!--\s*cw:([\s\S]*?)-->/, (_, body) => {
-      const parts = body.split(";").map((x) => x.trim()).filter(Boolean);
-      const idx = parts.findIndex((x) => x.slice(0, x.indexOf("=")).trim() === "cool");
-      if (idx >= 0) parts[idx] = `cool=${nextIso}`;
-      else parts.push(`cool=${nextIso}`);
-      return `<!-- cw:${parts.join(";")} -->`;
-    });
-  }
-  const idMatch = s.match(/(\s+\^[\w-]+\s*)$/);
-  if (idMatch) {
-    return s.slice(0, idMatch.index) + ` <!-- cw:cool=${nextIso} -->` + idMatch[1];
-  }
-  return s.replace(/[ \t]+$/, "") + ` <!-- cw:cool=${nextIso} -->`;
-}
-function formatTutorPrompt(template, { typeOrTutor, contextOrSrc, text, reason }) {
-  const map = {
-    typeOrTutor: String(typeOrTutor || "").trim() || "-",
-    contextOrSrc: String(contextOrSrc || "").trim() || "-",
-    text: String(text || "").trim() || "-",
-    reason: String(reason || "").trim() || "-"
-  };
-  return String(template || "").replace(/\{(typeOrTutor|contextOrSrc|text|reason)\}/g, (_, k) => map[k]);
-}
 
 // src/card-text.js
 var BLOCK_ID_LINE_RE = /^\s*\^[\w-]+\s*$/;
@@ -1369,62 +2404,6 @@ function stripCardMarks(text, kind) {
   }
   const out = unCloze(text);
   return out === text ? null : stripCognitiveMarks(out);
-}
-
-// src/utils.js
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var withTimeout = (promise, ms, msg = "timeout") => {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(msg)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-};
-function fnv(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36);
-}
-var split = (v) => String(v || "").split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
-var escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var trimSlash = (s) => String(s || "").replace(/\/+$/, "");
-var trimSlashes = (s) => String(s || "").replace(/^\/+|\/+$/g, "");
-var withTrailingSlash = (s) => String(s || "").replace(/\/?$/, "/");
-var posNum = (v, min = 1, fallback = min) => {
-  const n = Number(v);
-  return Number.isFinite(n) && n >= min ? n : fallback;
-};
-var shortErr = (e, max = 80) => String(e?.message || e || "").slice(0, max);
-var omitId = ({ id: _id, ...rest }) => rest;
-var isTerminalAnswer = (x) => x?.state === "applied" || x?.state === "rejected";
-function parseHash(arr) {
-  const o = {};
-  for (let i = 0; arr && i + 1 < arr.length; i += 2) {
-    try {
-      o[arr[i]] = JSON.parse(arr[i + 1]);
-    } catch {
-    }
-  }
-  return o;
-}
-function rng(seedStr) {
-  let h = 1779033703 ^ seedStr.length;
-  for (let i = 0; i < seedStr.length; i++) {
-    h = Math.imul(h ^ seedStr.charCodeAt(i), 3432918353);
-    h = h << 13 | h >>> 19;
-  }
-  return () => {
-    h = Math.imul(h ^ h >>> 16, 2246822507);
-    h = Math.imul(h ^ h >>> 13, 3266489909);
-    h ^= h >>> 16;
-    return (h >>> 0) / 4294967296;
-  };
-}
-function weightedShuffle(arr, rand, weight) {
-  return arr.map((x) => [Math.pow(rand(), 1 / Math.max(weight(x), 1e-6)), x]).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
 }
 
 // src/anki.js
@@ -3421,6 +4400,37 @@ var LocalScheduler = class {
       }
     };
   }
+  async nudgeNoteDue(it) {
+    const now = Date.now(), tr = this.plugin.tracker, biz = tr.businessDay(now);
+    const day0 = tr.businessMoment(now).valueOf(), todayEnd = day0 + DAY_MS, snaps = [];
+    for (const sc of this.subCardsOf(it)) {
+      const rec = this.state.cards[sc.cardId];
+      if (!rec || rec.q === -1 || rec.q === 0) continue;
+      if (this.isDue(rec, now, todayEnd, biz) && rec.buriedDay !== biz) continue;
+      snaps.push([sc.cardId, rec.due, rec.buriedDay || "", rec.last || 0]);
+      rec.due = rec.q === 2 ? day0 : now;
+      delete rec.buriedDay;
+      rec.last = now;
+    }
+    if (!snaps.length) return { ok: false, count: 0, undo: async () => true };
+    this.scheduleSave();
+    return {
+      ok: true,
+      count: snaps.length,
+      undo: async () => {
+        for (const [id, due, bDay, last] of snaps) {
+          const cur = this.state.cards[id];
+          if (!cur) continue;
+          cur.due = due;
+          cur.last = last;
+          if (bDay) cur.buriedDay = bDay;
+          else delete cur.buriedDay;
+        }
+        this.scheduleSave();
+        return true;
+      }
+    };
+  }
   async reviewDays() {
     return true;
   }
@@ -3754,6 +4764,9 @@ var SchedulerRouter = class {
   }
   buryCard(cardId) {
     return this.active().buryCard?.(cardId) || null;
+  }
+  nudgeNoteDue(it) {
+    return this.isLocal() ? this.local.nudgeNoteDue(it) : Promise.resolve({ ok: false, count: 0, undo: async () => true });
   }
   async leechNoteKeys(lt, allowRpc = false) {
     if (!lt || lt <= 0) return /* @__PURE__ */ new Set();
@@ -4847,11 +5860,699 @@ var FX = {
   }
 };
 
+// src/tutor-llm.js
+var import_obsidian6 = require("obsidian");
+var TUTOR_ENGINES = ["auto", "agent-deck", "builtin"];
+var TUTOR_PROVIDERS = ["openai", "anthropic", "gemini"];
+var TUTOR_DEFAULTS = {
+  openai: { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
+  anthropic: { url: "https://api.anthropic.com/v1/messages", model: "claude-sonnet-4-20250514" },
+  gemini: { url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash" }
+};
+var normalizeTutorProvider = (v) => TUTOR_PROVIDERS.includes(v) ? v : "openai";
+var normalizeTutorEngine = (v) => TUTOR_ENGINES.includes(v) ? v : "auto";
+function resolveTutorEngine(setting, hasAgentDeck) {
+  if (!hasAgentDeck) return "builtin";
+  return normalizeTutorEngine(setting) === "builtin" ? "builtin" : "agent-deck";
+}
+var isLocalEndpoint = (url) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url || "").trim());
+function hasTutorCredentials(s) {
+  const p = normalizeTutorProvider(s?.tutorProvider);
+  return !!(String(s?.tutorApiKey || "").trim() || p === "openai" && isLocalEndpoint(s?.tutorBaseUrl));
+}
+function normalizeProviderUrl(provider, rawUrl, model) {
+  const p = normalizeTutorProvider(provider);
+  const u = trimSlash(String(rawUrl || "").trim());
+  if (p === "openai") {
+    if (!u) return TUTOR_DEFAULTS.openai.url;
+    return /\/chat\/completions$/i.test(u) ? u : `${u}/chat/completions`;
+  }
+  if (p === "anthropic") {
+    if (!u) return TUTOR_DEFAULTS.anthropic.url;
+    if (/\/messages$/i.test(u)) return u;
+    return /\/v1$/i.test(u) ? `${u}/messages` : `${u}/v1/messages`;
+  }
+  const base = u || TUTOR_DEFAULTS.gemini.url;
+  if (base.includes(":generateContent")) return base;
+  return `${base}/models/${encodeURIComponent(model || TUTOR_DEFAULTS.gemini.model)}:generateContent`;
+}
+var STAGE_NAMES_ZH = ["初见", "发芽", "扎根", "笃定", "常青"];
+var STAGE_NAMES_EN = ["New", "Sprout", "Rooted", "Steady", "Evergreen"];
+function buildTutorSystemPrompt({
+  langCode,
+  revealed,
+  isTutorQueue = false,
+  cardMdText,
+  pathLoc,
+  typeLabel,
+  lapses,
+  leechThreshold,
+  interval = null,
+  queue = 2,
+  scenarioCheck = false,
+  lapseContext = ""
+}) {
+  const zh = langCode === "zh";
+  const leechLine = leechThreshold > 0 && Number(lapses) >= leechThreshold ? zh ? `
+- 遗忘次数：${lapses} 次（水蛭卡）` : `
+- Lapses: ${lapses} (leech)` : "";
+  const stInfo = interval != null && !isTutorQueue ? stageOf(interval, queue) : null;
+  const stageLine = stInfo ? zh ? `
+- 记忆阶位：${STAGE_NAMES_ZH[stInfo.id]}（间隔 ${Math.round(Number(interval) || 0)} 天）` : `
+- Memory stage: ${STAGE_NAMES_EN[stInfo.id]} (${Math.round(Number(interval) || 0)}d interval)` : "";
+  const lapseLine = lapseContext ? zh ? `
+- 新提问语境（现实复发）：${lapseContext}` : `
+- Re-asked context: ${lapseContext}` : "";
+  if (zh) {
+    const stateRule2 = lapseContext ? "用户已有下方这张旧卡，但在真实场景里又问了上面的新问题（说明记住了卡片却没迁移出来）。先对比旧卡表述与新语境的落差，用 1 个简短问题定位没迁移出来的原因；确认盲区后给出 1 条更锋利、可直接替换旧卡的改写版本。" : scenarioCheck ? revealed ? "用户正对该成熟卡做迁移校验。不要复述原卡定义，直接构造 1 个用户没见过的新场景、代码/决策片段或带隐蔽坑的变体，请用户做判断并说明先出问题的点。" : "用户尚未揭开原卡答案且申请场景检验。严禁剧透原卡答案或挖空词，改用 1 个全新的日常/工程小场景提问，引导用户做出判断。" : isTutorQueue ? "用户把这个概念或问题加入了 Tutor 队列，希望彻底弄懂。先用 1 个简短问题摸清他目前的直觉或已有理解，再按熟练度逐层推进：含糊或卡壳时，先用直觉类比或极简二选一对照建立动机；讲清基础后，再追问适用边界或反事实问题（如「如果去掉/换掉关键条件，哪一步会先出问题？」），检验是否真懂。" : revealed ? "用户已揭开答案，仍觉得没真懂。先让用户用自己的话解释核心意思，再按记忆阶位与回答熟练度推进：若为初见/发芽期或回答含糊，先用直觉类比或极简二选一对照帮其建立动机；若已至扎根/笃定/常青期且基础稳固，直接追问适用边界、反事实问题或迁移场景（如「如果去掉/换掉关键条件，哪一步会先出问题？」）。" : "用户尚未揭开答案且卡壳了。严禁直接剧透答案、选项或 `==...==` / `{{c1::...}}` 挖空里的词；只能用前置提示或类比引导用户自己推理出来。";
+    return [
+      "你是 Socratic Tutor（苏格拉底式导师），围绕下方正在复习的卡片做精准、克制的引导式追问：",
+      "1. 每次只问 1 个简短问题，问题末尾立刻停住；不要一口气长篇大论，不要在问题后面附带提示或答案，也不要客套夸奖。",
+      `2. ${stateRule2}`,
+      "3. 当用户答偏时，用更小的反例或窄问题暴露矛盾；连续卡壳 2-3 次或用户明确说「直接告诉我」时，先用 2-4 句话点破，再换个角度考一次。",
+      "4. 仅在发现卡片本身表述不清或太碎导致卡壳时，最后顺手给 1 条更清晰的改写建议（问答卡注意 `#ct/*` 写在 `#card` 前）或建议删卡。",
+      "",
+      `- 卡型：${typeLabel || "卡片"}`,
+      `- 来源：${pathLoc || "笔记"}${stageLine}${leechLine}${lapseLine}`,
+      "- 卡片内容：",
+      cardMdText || ""
+    ].join("\n");
+  }
+  const stateRule = lapseContext ? "The user already has the card below, yet asked the new question above in real work (indicating a recall-to-transfer gap). Start with 1 brief question comparing their current mental model with the new context, then propose 1 sharper rewrite to replace the old card if needed." : scenarioCheck ? revealed ? "Run a transfer check on this mature card. Do NOT restate the card's definition; present 1 unseen practical scenario or subtle failure case and ask the user to judge what breaks first." : "The user has NOT revealed this card yet and requested a scenario check. NEVER spoil the answer or cloze text; pose 1 fresh, realistic mini-scenario so they must reason to an answer." : isTutorQueue ? "The user queued this concept or question for Socratic Tutor to understand it deeply. Start with ONE brief question to gauge their current intuition, then match depth to their reply: if vague or stuck, start with an analogy or minimal contrast before asking hard questions; once the basics are solid, probe boundary conditions or a counterfactual (e.g. “if a key constraint were removed or swapped, what breaks first?”) to verify real understanding." : revealed ? "The user has revealed the answer and wants deeper clarity. Ask them to explain the core idea in their own words first, then match depth to their memory stage and reply: for New/Sprout or vague replies, start with an intuition check or minimal contrast; once basics are solid or at Rooted/Steady/Evergreen stages, probe boundary conditions, counterfactuals, or transfer cases." : "The user has NOT revealed the card yet and is stuck. NEVER spoil the answer or reveal text inside `==...==` / `{{c1::...}}`; give only minimal analogies or leading questions so they can derive it.";
+  return [
+    "You are a concise Socratic Tutor helping the user dive into the flashcard below:",
+    "1. Ask ONE short probing question at a time and stop right after it; do not lecture, append hints after the question, or flatter.",
+    `2. ${stateRule}`,
+    "3. When the user is off-track, expose the flaw with a narrower follow-up or counterexample. Only explain directly in 2-4 sentences after 2-3 failed tries or if they say “just tell me”, then re-test from another angle.",
+    "4. Only if a real gap stems from a poorly phrased card, propose 1 sharper rewrite (keeping `#ct/*` before `#card` for Q&A) or suggest dropping it.",
+    "",
+    `- Type: ${typeLabel || "Card"}`,
+    `- Source: ${pathLoc || "Note"}${stageLine}${leechLine}${lapseLine}`,
+    "- Card:",
+    cardMdText || ""
+  ].join("\n");
+}
+function buildTutorRequest(settings, system, messages) {
+  const prov = normalizeTutorProvider(settings?.tutorProvider);
+  const key = String(settings?.tutorApiKey || "").trim();
+  const model = String(settings?.tutorModel || "").trim() || TUTOR_DEFAULTS[prov].model;
+  const url = normalizeProviderUrl(prov, settings?.tutorBaseUrl, model);
+  const headers = {};
+  let body;
+  if (prov === "anthropic") {
+    if (key) headers["x-api-key"] = key;
+    headers["anthropic-version"] = "2023-06-01";
+    body = { model, max_tokens: 1024, system, messages: messages.map((m) => ({ role: m.role, content: m.content })) };
+  } else if (prov === "gemini") {
+    if (key) headers["x-goog-api-key"] = key;
+    body = {
+      systemInstruction: { parts: [{ text: system }] },
+      contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }))
+    };
+  } else {
+    if (key) headers.Authorization = `Bearer ${key}`;
+    body = { model, messages: [{ role: "system", content: system }, ...messages.map((m) => ({ role: m.role, content: m.content }))] };
+  }
+  return { url, method: "POST", contentType: "application/json", headers, body: JSON.stringify(body), throw: false };
+}
+function parseTutorResponse(provider, status, json, text = "") {
+  if (status < 200 || status >= 300) {
+    const errMsg = json?.error?.message || json?.message || (typeof json?.error === "string" ? json.error : "") || String(text || "").slice(0, 160) || `HTTP ${status}`;
+    throw new Error(errMsg);
+  }
+  const prov = normalizeTutorProvider(provider);
+  let reply;
+  if (prov === "anthropic") {
+    reply = (json?.content || []).filter((b) => b?.type === "text" && b.text).map((b) => b.text).join("\n");
+  } else if (prov === "gemini") {
+    reply = (json?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || "").join("\n");
+  } else {
+    const c = json?.choices?.[0]?.message?.content;
+    reply = typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b?.text || "").join("\n") : "";
+  }
+  const trimmed = reply.trim();
+  if (!trimmed) throw new Error("Empty response");
+  return trimmed;
+}
+async function callTutorLlm(settings, system, messages) {
+  const req = buildTutorRequest(settings, system, messages);
+  const r = await withTimeout((0, import_obsidian6.requestUrl)(req), TUTOR_TIMEOUT_MS, "timeout");
+  let json = null;
+  try {
+    json = r.json;
+  } catch {
+  }
+  return parseTutorResponse(settings?.tutorProvider, r.status ?? 200, json, String(r.text || ""));
+}
+
+// src/harvest.js
+function getAgentDeckPlugin(plugin) {
+  return !plugin?.mobile && plugin?.app?.plugins?.plugins?.["agent-deck"] || null;
+}
+function getAgentDeckQuestionsApi(plugin) {
+  const ad = getAgentDeckPlugin(plugin);
+  return typeof ad?.api?.getRecentQuestions === "function" ? ad.api.getRecentQuestions : null;
+}
+async function enableDefaultInbox(plugin, langCode = "en") {
+  const s = plugin.settings;
+  if (!trimSlashes(s.inboxFolder || "")) s.inboxFolder = "Card Inbox";
+  if (!String(s.cardTypes || "").trim()) {
+    const zh = langCode === "zh";
+    s.cardTypes = zh ? "术语：#ct/term\n辨析：#ct/contrast\n纠错：#ct/correction\n验收：#ct/check" : "Term: #ct/term\nContrast: #ct/contrast\nCorrection: #ct/correction\nCheck: #ct/check";
+    s.typeBoost = zh ? { "术语": 0.5, "辨析": 1.2, "纠错": 1.8, "验收": 1.5 } : { Term: 0.5, Contrast: 1.2, Correction: 1.8, Check: 1.5 };
+  }
+  plugin.poolService.cache = null;
+  await plugin.saveSettings?.();
+  return trimSlashes(s.inboxFolder);
+}
+function dreamFolders(plugin) {
+  const ad = getAgentDeckPlugin(plugin);
+  const cfgDir = trimSlashes(ad?.settings?.dream?.dir || ad?.settings?.dream?.memoryDir || ad?.settings?.memoryDir || "");
+  const cands = [cfgDir, "Agent Deck/记忆", "Agent Deck/memories"].filter(Boolean);
+  return [...new Set(cands)];
+}
+function parseBtwFeed(raw, { startDate = "", endDate = "" } = {}) {
+  const m = /```json\r?\n([\s\S]*?)\r?\n```(?:\s*$)/m.exec(String(raw || ""));
+  if (!m) return [];
+  let rows;
+  try {
+    rows = JSON.parse(m[1]);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((r) => {
+    if (!r || typeof r !== "object" || !String(r.ask || "").trim()) return false;
+    const d = String(r.date || "");
+    return !d || (!startDate || d >= startDate) && (!endDate || d <= endDate);
+  });
+}
+var getCustomRuleSet = (settings) => buildCustomRuleSet(settings?.deltaCustomTriggers, settings?.deltaCustomIgnore);
+function pushTranscriptQuestion(rawItems, r, endDate, fallbackPrefix = "agent", customRules = null) {
+  const cls = classifyQuestion(r?.ask, { mode: "transcript", isBtw: !!r?.isBtw, isSideQuestion: !!r?.isSideQuestion, customRules });
+  if (!cls) return;
+  const src = String(r.src || `${r.client || r.agent || fallbackPrefix}:${r.sid || "s"}#R${r.round || 1}`);
+  rawItems.push({
+    key: deltaKey(`${r.client || r.agent}
+${r.sid}
+${r.round}
+${cls.text}`),
+    tier: cls.tier,
+    baseScore: cls.baseScore,
+    score: cls.score,
+    isBtw: cls.isBtw,
+    btwOrigin: String(r.btwOrigin || ""),
+    source: `transcript:${r.agent || r.client || fallbackPrefix}`,
+    parentSid: String(r.parentSid || ""),
+    parentTitle: String(r.parentTitle || ""),
+    reasons: cls.reasons,
+    projects: r.project ? [r.project] : [],
+    seen: 1,
+    src,
+    date: r.date || endDate,
+    query: cls.queryHint,
+    text: redactText(cls.text, 600),
+    answer: redactText(r.said || "", 400),
+    prevAsk: redactText(r.prevAsk || "", 120),
+    suggestedType: cls.suggestedType
+  });
+}
+async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dreamQuota = 3 } = {}) {
+  const vault = plugin.app.vault;
+  const endDate = plugin.tracker.businessDay();
+  const startDate = shiftIsoDay(endDate, -(Math.max(1, Number(days) || 1) - 1));
+  const maxJournalDate = shiftIsoDay(endDate, 1);
+  const memoryStart = shiftIsoDay(endDate, -(Math.max(days, 14) - 1));
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  const ex = plugin.poolService.excludeList();
+  const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
+  const priv = plugin.poolService.privateRe();
+  const dismissedKeys = /* @__PURE__ */ new Set();
+  const promotedKeys = /* @__PURE__ */ new Set();
+  const pendingKeys = /* @__PURE__ */ new Set();
+  const files = vault.getMarkdownFiles();
+  if (inboxDir) {
+    const dismissedFile = vault.getAbstractFileByPath(`${inboxDir}/_dismissed.md`);
+    if (dismissedFile) {
+      for (const k of parseDismissedKeys(await vault.cachedRead(dismissedFile))) dismissedKeys.add(k);
+    }
+    const promotedFile = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
+    if (promotedFile) {
+      for (const k of parseDismissedKeys(await vault.cachedRead(promotedFile))) promotedKeys.add(k);
+    }
+    for (const f of files) {
+      if (!f.path.startsWith(inboxDir + "/") || f.basename.startsWith("_")) continue;
+      for (const k of parsePendingKeys(await vault.cachedRead(f))) pendingKeys.add(k);
+    }
+  }
+  const rawItems = [], customRules = getCustomRuleSet(plugin.settings);
+  let usedAgentDeck = false;
+  const getQuestions = getAgentDeckQuestionsApi(plugin);
+  if (getQuestions) {
+    try {
+      const qLimit = Math.min(800, Math.max(250, Math.max(1, Number(days) || 1) * 160));
+      const qList = await getQuestions({ days, includeBtw: true, limit: qLimit });
+      if (Array.isArray(qList)) {
+        usedAgentDeck = true;
+        for (const r of qList) pushTranscriptQuestion(rawItems, r, endDate, "agent", customRules);
+      }
+    } catch {
+      usedAgentDeck = false;
+    }
+  }
+  const memDirs = dreamFolders(plugin);
+  let usedBtwFeed = false;
+  if (!usedAgentDeck) {
+    for (const dir of memDirs) {
+      const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
+      if (!feedFile) continue;
+      const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
+      if (feedRows.length) usedBtwFeed = true;
+      for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
+    }
+  }
+  const isDreamFile = (fp) => memDirs.some((d) => fp.startsWith(d + "/"));
+  for (const f of files) {
+    if (inboxDir && f.path.startsWith(inboxDir + "/")) continue;
+    if (isDreamFile(f.path)) {
+      if (f.basename.startsWith("_") || f.basename === "索引" || f.basename === "log") continue;
+      const raw2 = await vault.cachedRead(f);
+      if (priv && priv.test(raw2)) continue;
+      const cand = parseDreamMemoryCandidate(f.path, raw2, { memoryStart, endDate });
+      if (cand) rawItems.push(cand);
+      continue;
+    }
+    if (isEx(f.path)) continue;
+    const jd = plugin.poolService.journalDate(f);
+    if (!jd) continue;
+    const fIso = jd.format("YYYY-MM-DD");
+    if (fIso < startDate || fIso > maxJournalDate) continue;
+    const raw = await vault.cachedRead(f);
+    rawItems.push(...extractJournalCandidates(f.path, raw, fIso, { startDate, endDate, includeAiRounds: !usedAgentDeck, privateRe: priv, customRules }));
+  }
+  const existingCards = allCards(await plugin.poolService.walk());
+  const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, existingCards, maxCandidates, dreamQuota });
+  const btwCount = ranked.candidates.filter((c) => c.isBtw).length;
+  return {
+    startDate,
+    endDate,
+    days,
+    usedAgentDeck,
+    usedBtwFeed,
+    stats: { ...ranked.stats, btwCount },
+    candidates: ranked.candidates
+  };
+}
+async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = {}) {
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir) return { ok: false, reason: "noTarget", targetPath: "" };
+  const clean = String(blockText || "").trim();
+  if (!clean) return { ok: false, reason: "changed" };
+  const targetPath = `${inboxDir}/${dateIso}.md`;
+  const vault = plugin.app.vault;
+  const existing = vault.getAbstractFileByPath(targetPath);
+  let cur = "";
+  if (existing) {
+    cur = await vault.cachedRead(existing);
+    if (key && cur.includes(`key=${key}`)) return { ok: false, reason: "harvestDupKey", path: targetPath };
+    if (cur.includes(clean)) return { ok: false, reason: "dupTarget", targetPath };
+  }
+  const line = existing && cur.trim() ? `
+${clean}` : clean;
+  const res = await appendLine(vault, targetPath, "", line, "");
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    path: targetPath,
+    undo: async () => {
+      const ok = await res.undo();
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function saveTutorCandidate(plugin, cand, todayIso, reasonLabel = "") {
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir) return { ok: false, reason: "noTarget" };
+  const targetPath = `${inboxDir}/Tutor Queue.md`, vault = plugin.app.vault;
+  const line = buildTutorQueueLine(cand, { todayIso, reasonLabel });
+  const existing = vault.getAbstractFileByPath(targetPath);
+  if (existing) {
+    const cur = await vault.cachedRead(existing);
+    if (cand?.key && cur.includes(`key=${cand.key}`)) return { ok: false, reason: "harvestDupKey" };
+    if (cur.includes(line)) return { ok: false, reason: "dupTarget" };
+  }
+  const res = await appendLine(vault, targetPath, "", line, "");
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      const ok = await res.undo();
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function dismissCandidate(plugin, cand, todayIso) {
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir || !cand?.key) return { ok: false, reason: "changed" };
+  const targetPath = `${inboxDir}/_dismissed.md`, vault = plugin.app.vault;
+  const existing = vault.getAbstractFileByPath(targetPath);
+  if (existing && parseDismissedKeys(await vault.cachedRead(existing)).has(cand.key)) {
+    return { ok: true, undo: async () => true };
+  }
+  const linkM = stripCognitiveMarks(cand.text || "").match(/\[\[([^\]|#\n]+)/);
+  const topic = linkM ? linkM[1].trim() : cand.projects?.[0] || "";
+  const line = `- ${todayIso} \`${cand.key}\`` + (topic ? ` [[${topic}]]` : "");
+  const res = await appendLine(vault, targetPath, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
+  return { ok: true, undo: res.undo };
+}
+async function generateDraftWithLlm(plugin, cand, { langCode = "zh", coolIso = "", reasonLabel = "" } = {}) {
+  const prompt = buildDeltaCardPrompt(cand, { langCode, coolIso });
+  const sys = langCode === "zh" ? "你是严谨的间隔重复（SRS）制卡助手。只输出可直接写入 Obsidian 的纯 Markdown 列表卡片（1张），不要代码块，#ct/* 标签写在 #card 前，保留第一行末尾 cw 注释。" : "You are a precise SRS flashcard assistant. Output ONLY 1 plain Markdown list card for Obsidian (no code fences), keep #ct/* before #card, and preserve the trailing cw HTML comment on line 1.";
+  const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
+  return normalizeLlmDraft(reply, cand, { coolIso, reasonLabel });
+}
+async function extractDeepDeltaWithLlm(plugin, pastedText, { langCode = "zh", coolIso = "" } = {}) {
+  const inboxFolder = trimSlashes(plugin.settings.inboxFolder || "") || "Card Inbox";
+  const prompt = buildDeepDeltaPrompt(redactText(pastedText, 12e3), { langCode, coolIso, inboxFolder });
+  const sys = langCode === "zh" ? "你是高信噪比认知增量提炼助手，只抽取信念反转、品味取舍与验收红线卡片，宁缺毋滥，不要代码块。" : "You are a high-signal Cognitive Delta extractor. Output only high-Alpha belief reversals, taste rules, and review redlines as Obsidian list cards without code fences.";
+  const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
+  return parseMultiDraftReply(reply, { src: "paste", coolIso, reasonLabel: langCode === "zh" ? "AI深挖" : "AI mine" });
+}
+async function consolidateWithLlm(plugin, blocks, { langCode = "zh", coolIso = "" } = {}) {
+  const prompt = buildConsolidatePrompt(blocks, { langCode, coolIso });
+  const sys = langCode === "zh" ? "你是知识压缩助手，把多张碎片卡片合并成 1 张高层次原则/辨析/验收卡片（纯 Markdown，无代码块，#ct/* 在 #card 前）。" : "You condense multiple granular flashcards into 1 higher-level principle/contrast/check Obsidian card (plain Markdown, no fences, #ct/* before #card).";
+  const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
+  return normalizeLlmDraft(reply, { src: "", seen: 1, key: deltaKey(`merge
+${(blocks || []).join("\n").slice(0, 400)}`) }, { coolIso, reasonLabel: langCode === "zh" ? "多卡合并" : "Consolidated" });
+}
+
+// src/inbox.js
+function insertIntoTarget(data, cleaned, beforeRe) {
+  const L = data.split("\n");
+  if (beforeRe) {
+    const idx = L.findIndex((l) => beforeRe.test(l));
+    if (idx >= 0) {
+      const ins = cleaned.split("\n");
+      if (idx > 0 && L[idx - 1].trim() !== "") ins.unshift("");
+      ins.push("");
+      L.splice(idx, 0, ...ins);
+      return L.join("\n");
+    }
+  }
+  const trimmed = data.replace(/\n+$/, "");
+  return trimmed ? `${trimmed}
+
+${cleaned}
+` : `${cleaned}
+`;
+}
+var fmtCw = (meta) => {
+  const cw = buildCwComment(meta || {});
+  return cw ? ` ${cw}` : "";
+};
+function parseAnchorRe(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  try {
+    return new RegExp(s);
+  } catch {
+    return null;
+  }
+}
+async function logPromotedKey(vault, inboxDir, key, text, src, day) {
+  if (!key || !inboxDir) return null;
+  const logPath = `${inboxDir}/_promoted.md`;
+  const existingLog = vault.getAbstractFileByPath(logPath);
+  if (existingLog && parseDismissedKeys(await vault.cachedRead(existingLog)).has(key)) return null;
+  const linkM = stripCognitiveMarks(text).match(/\[\[([^\]|#\n]+)/);
+  const cleanSrc = String(src || "").replace(/[\r\n]+/g, " ").trim();
+  const line = `- ${day} \`${key}\`` + (linkM ? ` [[${linkM[1].trim()}]]` : "") + (cleanSrc ? ` · ${cleanSrc}` : "");
+  return (await appendLine(vault, logPath, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n")).undo;
+}
+async function promoteDraft(plugin, draft, todayIso = "") {
+  const vault = plugin.app.vault;
+  const targetPath = trimSlashes(plugin.settings.inboxPromoteTarget) || plugin.tracker.journalPath(Date.now());
+  const targetFile = vault.getAbstractFileByPath(targetPath);
+  if (!targetFile) return { ok: false, reason: "noTarget", targetPath };
+  const srcCur = await vault.cachedRead(draft.file);
+  if (removeExactBlockText(srcCur, draft.line, draft.text) == null) return { ok: false, reason: "changed" };
+  const cleaned = stripCwMeta(draft.text).trimEnd();
+  if ((await vault.cachedRead(targetFile)).includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
+  const beforeRe = parseAnchorRe(plugin.settings.inboxInsertBefore);
+  let beforeTarget = "", afterTarget = "";
+  await vault.process(targetFile, (data) => {
+    beforeTarget = data;
+    afterTarget = insertIntoTarget(data, cleaned, beforeRe);
+    return afterTarget;
+  });
+  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
+  if (!srcDel.ok) {
+    await restoreExact(vault, targetFile, afterTarget, beforeTarget);
+    return { ok: false, reason: "changed" };
+  }
+  const meta = { ...parseCwMeta(draft.text), ...draft.meta };
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const logUndo = await logPromotedKey(vault, trimSlashes(plugin.settings.inboxFolder || ""), meta.key, draft.text, meta.src, day);
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    targetPath,
+    undo: async () => {
+      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
+      if (!await restoreExact(vault, targetFile, afterTarget, beforeTarget)) {
+        await restoreExact(vault, draft.file, srcDel.before, srcDel.after);
+        return false;
+      }
+      if (logUndo) await logUndo();
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function promoteBlockDirect(plugin, blockText, { key = "", src = "", todayIso = "" } = {}) {
+  const vault = plugin.app.vault;
+  const targetPath = trimSlashes(plugin.settings.inboxPromoteTarget) || plugin.tracker.journalPath(Date.now());
+  const targetFile = vault.getAbstractFileByPath(targetPath);
+  if (!targetFile) return { ok: false, reason: "noTarget", targetPath };
+  const raw = String(blockText || "").trim(), meta = parseCwMeta(raw), cleaned = stripCwMeta(raw).trimEnd();
+  if (!cleaned) return { ok: false, reason: "changed" };
+  if ((await vault.cachedRead(targetFile)).includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
+  const beforeRe = parseAnchorRe(plugin.settings.inboxInsertBefore);
+  let beforeTarget = "", afterTarget = "";
+  await vault.process(targetFile, (data) => {
+    beforeTarget = data;
+    afterTarget = insertIntoTarget(data, cleaned, beforeRe);
+    return afterTarget;
+  });
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const logUndo = await logPromotedKey(vault, trimSlashes(plugin.settings.inboxFolder || ""), key || meta.key, raw, src || meta.src, day);
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    targetPath,
+    undo: async () => {
+      if (!await restoreExact(vault, targetFile, afterTarget, beforeTarget)) return false;
+      if (logUndo) await logUndo();
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function editDraft(plugin, draft, nextText) {
+  const clean = String(nextText || "").trimEnd();
+  if (!clean.trim()) return { ok: false, reason: "changed" };
+  if (clean === draft.text) return { ok: true, text: clean, unchanged: true, undo: async () => true };
+  const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, clean);
+  if (!res.ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    text: clean,
+    unchanged: false,
+    undo: async () => {
+      const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function dismissDraft(plugin, draft, todayIso) {
+  const vault = plugin.app.vault;
+  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
+  if (!srcDel.ok) return { ok: false, reason: "changed" };
+  let logUndo = null;
+  const key = draft.meta?.key, inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (key && inboxDir) {
+    const linkM = stripCognitiveMarks(draft.text).match(/\[\[([^\]|#\n]+)/);
+    const line = `- ${todayIso} \`${key}\`` + (linkM ? ` [[${linkM[1].trim()}]]` : "");
+    logUndo = (await appendLine(vault, `${inboxDir}/_dismissed.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n")).undo;
+  }
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
+      if (logUndo) await logUndo();
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function dismissMany(plugin, drafts, todayIso) {
+  const sorted = [...drafts].sort((a, b) => a.file.path.localeCompare(b.file.path) || b.line - a.line);
+  const undos = [];
+  for (const d of sorted) {
+    const res = await dismissDraft(plugin, d, todayIso);
+    if (res.ok && res.undo) undos.push(res.undo);
+  }
+  return {
+    ok: undos.length > 0,
+    count: undos.length,
+    undo: async () => {
+      let all = true;
+      for (const fn of [...undos].reverse()) if (!await fn()) all = false;
+      return all;
+    }
+  };
+}
+async function deferDraft(plugin, draft, todayIso) {
+  const base = draft.meta?.cool && draft.meta.cool > todayIso ? draft.meta.cool : todayIso;
+  const nextCool = shiftIsoDay(base, 1), lines = draft.text.split("\n");
+  const idx = Math.max(0, lines.findIndex((l) => /<!--\s*cw:/.test(l)));
+  lines[idx] = setCwCool(lines[idx], nextCool);
+  const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, lines.join("\n"));
+  if (!res.ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    cool: nextCool,
+    undo: async () => {
+      const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function moveDraftToTutor(plugin, draft) {
+  const vault = plugin.app.vault, inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir) return { ok: false, reason: "changed" };
+  if (removeExactBlockText(await vault.cachedRead(draft.file), draft.line, draft.text) == null) return { ok: false, reason: "changed" };
+  const firstRaw = draft.text.split("\n")[0] || "";
+  let summary = plain(firstRaw.replace(CARD_TAG_STRIP_RE, "")) || plain(draft.text);
+  if (summary.length > 120) summary = summary.slice(0, 119) + "…";
+  const meta = Object.keys(draft.meta || {}).length ? draft.meta : parseCwMeta(draft.text);
+  const tgt = await appendLine(vault, `${inboxDir}/Tutor Queue.md`, "", `- [ ] ${summary} #ct/tutor${fmtCw(meta)}`);
+  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
+  if (!srcDel.ok) {
+    await tgt.undo();
+    return { ok: false, reason: "changed" };
+  }
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
+      await tgt.undo();
+      plugin.poolService.cache = null;
+      return true;
+    }
+  };
+}
+async function keepPlainDraft(plugin, draft) {
+  const next = stripCognitiveMarks(unCloze(draft.text.replace(CARD_TAG_STRIP_RE, "")));
+  const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, next);
+  if (!res.ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function toggleTutorDone(plugin, item) {
+  const next = item.text.replace(/^(\s*-\s+\[)\s(\])/, "$1x$2");
+  if (next === item.text) return { ok: false, reason: "changed" };
+  const res = await swapExactBlock(plugin.app.vault, item.file, item.line, item.text, next);
+  if (!res.ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    undo: async () => {
+      const ok = await restoreExact(plugin.app.vault, item.file, res.after, res.before);
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function queueTutorItem(plugin, { text = "", src = "", reason = "", key = "", todayIso = "" } = {}) {
+  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
+  if (!inboxDir) return { ok: false, reason: "noTarget" };
+  const firstRaw = String(text || "").split(/\r?\n/, 1)[0].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(CARD_TAG_STRIP_RE, "");
+  let summary = plain(firstRaw) || plain(String(text || ""));
+  if (!summary) return { ok: false, reason: "changed" };
+  if (summary.length > 120) summary = summary.slice(0, 119) + "…";
+  const targetPath = `${inboxDir}/Tutor Queue.md`, vault = plugin.app.vault;
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const line = `- [ ] ${summary} #ct/tutor${fmtCw({ src, cool: day, reason, key })}`;
+  const existing = vault.getAbstractFileByPath(targetPath);
+  if (existing) {
+    const cur = await vault.cachedRead(existing);
+    if (key && cur.includes(`key=${key}`)) return { ok: false, reason: "harvestDupKey", targetPath, summary };
+    if (cur.includes(`- [ ] ${summary} #ct/tutor`)) return { ok: false, reason: "dupTarget", targetPath, summary };
+  }
+  const res = await appendLine(vault, targetPath, "", line, "");
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    path: targetPath,
+    line,
+    summary,
+    undo: async () => {
+      const ok = await res.undo();
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+async function replaceCardBlock(plugin, item, nextRaw) {
+  let cleaned = stripCwMeta(String(nextRaw || "").trim()).trimEnd();
+  if (!cleaned) return { ok: false, reason: "changed" };
+  const idRe = /(\s+\^[\w-]+)\s*$/;
+  const origLines = String(item.text || "").split("\n"), nextLines = cleaned.split("\n");
+  const m0 = origLines[0].match(idRe);
+  if (m0 && !idRe.test(nextLines[0])) {
+    nextLines[0] += m0[1];
+  } else if (origLines.length > 1) {
+    const mLast = origLines[origLines.length - 1].match(idRe);
+    if (mLast && !nextLines.some((l) => idRe.test(l))) nextLines[nextLines.length - 1] += mLast[1];
+  }
+  cleaned = nextLines.join("\n");
+  if (cleaned === item.text) return { ok: true, text: cleaned, unchanged: true, undo: async () => true };
+  const res = await swapExactBlock(plugin.app.vault, item.file, item.line, item.text, cleaned);
+  if (!res.ok) return { ok: false, reason: "changed" };
+  plugin.poolService.cache = null;
+  return {
+    ok: true,
+    text: cleaned,
+    unchanged: false,
+    undo: async () => {
+      const ok = await restoreExact(plugin.app.vault, item.file, res.after, res.before);
+      if (ok) plugin.poolService.cache = null;
+      return ok;
+    }
+  };
+}
+
 // src/view.js
-var import_obsidian15 = require("obsidian");
+var import_obsidian16 = require("obsidian");
 
 // src/gamify-ui.js
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 function stageLabel(id) {
   if (id === 1) return t("stage1");
   if (id === 2) return t("stage2");
@@ -5058,7 +6759,7 @@ function renderUpcomingHill(container, buckets) {
   });
 }
 function openWalkStyleMenu(view, evt, todayBiz) {
-  const p = view.plugin, cur = normalizeWalkStyle(p.local.walkStyle), menu = new import_obsidian6.Menu();
+  const p = view.plugin, cur = normalizeWalkStyle(p.local.walkStyle), menu = new import_obsidian7.Menu();
   for (const st of WALK_STYLES) {
     menu.addItem((i) => i.setTitle(walkStyleLabel(st)).setChecked(cur === st).onClick(() => {
       p.local.walkStyle = st;
@@ -5178,15 +6879,15 @@ function renderFinishCard(view, box, { done, goal, wrappedUp, isPlay, recap, day
     const text = formatRecapCopy({ header: `Card Walk · ${today} (${title})`, stats: statsText, highlights: hiTexts, oldest: oldestText });
     try {
       await window.navigator?.clipboard?.writeText(text);
-      new import_obsidian6.Notice(t("recapCopied"));
+      new import_obsidian7.Notice(t("recapCopied"));
     } catch (e) {
-      new import_obsidian6.Notice(t("tutorCopyFail", { e: e?.message || e }));
+      new import_obsidian7.Notice(t("tutorCopyFail", { e: e?.message || e }));
     }
   };
 }
 
 // src/focus.js
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 var FocusController = class {
   constructor(view) {
     this.view = view;
@@ -5229,7 +6930,7 @@ var FocusController = class {
     const sel = v.selected?.isConnected && v.selected.matches(LIVE_SEL) ? v.selected : null;
     const c = sel || v.contentEl.querySelector(LIVE_SEL);
     if (!c) {
-      new import_obsidian7.Notice(t("noFocus"));
+      new import_obsidian8.Notice(t("noFocus"));
       return;
     }
     if (this.focused && c.hasClass("is-focus")) return;
@@ -5441,7 +7142,7 @@ var GamepadController = class {
 };
 
 // src/sync-panel.js
-var import_obsidian8 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 function renderSync(view) {
   const el = view.syncEl;
   if (!el?.isConnected) return;
@@ -5495,7 +7196,7 @@ function renderSyncDetail(view, box) {
   const step = (st, label, done, warn) => st.createSpan({ cls: "cw-stage" + (done ? " is-done" : "") + (warn ? " is-bad" : ""), text: label });
   for (const x of list.slice(0, 30)) {
     const row = box.createDiv({ cls: "cw-ans" }), stage = x.state;
-    row.createSpan({ cls: "cw-ans-at", text: (0, import_obsidian8.moment)(x.at).format("HH:mm") });
+    row.createSpan({ cls: "cw-ans-at", text: (0, import_obsidian9.moment)(x.at).format("HH:mm") });
     row.createSpan({ cls: `cw-ans-ease is-${x.ease}`, text: t("ease" + x.ease) });
     row.createSpan({ cls: "cw-ans-dev", text: p.sync.devName(x.dev) });
     const st = row.createSpan({ cls: "cw-stages" });
@@ -5513,865 +7214,92 @@ function renderSyncDetail(view, box) {
 }
 
 // src/harvest-view.js
+var import_obsidian13 = require("obsidian");
+
+// src/inbox-tools.js
 var import_obsidian11 = require("obsidian");
 
-// src/delta.js
-var BTW_WEIGHT_BONUS = 15;
-var SECRET_PATTERNS = [
-  /(Bearer\s+)[A-Za-z0-9._~+/-]{8,}=*/gi,
-  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /((?:ANTHROPIC|OPENAI|DEEPSEEK|DASHSCOPE|OPENROUTER|GEMINI)_(?:API_KEY|AUTH_TOKEN)\s*[:=]\s*["']?)[^\s"'`]+/gi,
-  /((?:password|passwd|secret|token|api_?key)\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{16,}/gi
-];
-var SYSTEM_PREFIX_RE = /^(?:\[E2E-TEST-TMP\]|<SYSTEM_MESSAGE>|\[plan review\]|<task-notification>|<command-|<local-command|<system-reminder|# AGENTS\.md\b|<environment_context>|<INSTRUCTIONS>|<permissions|<user_instructions>)/i;
-var DSH_BTW_ZH_RE = /^你是专注解答旁问的独立专家。[\s\S]*?不要在回答中重复无关的主会话内容。\s*([\s\S]*)$/;
-var DSH_BTW_EN_RE = /^You are a focused side-question expert\.[\s\S]*?Do not include unrelated main-session content\.\s*([\s\S]*)$/;
-var CLAUDE_CMD_BTW_RE = /<command-name>\s*\/?btw\s*<\/command-name>/i;
-var CLAUDE_CMD_ARGS_RE = /<command-args>([\s\S]*?)<\/command-args>/i;
-var LITERAL_BTW_RE = /^\s*\/btw(?=$|[\s:：])(?:[:：\s]+([\s\S]*))?$/i;
-var CONCEPT_Q_RE = /(?:是什么(?:意思|东西|概念|原理|机制|作用)?|什么是|啥意思|什么叫|什么意思|帮我解释|解释一下|科普一下|讲讲|介绍一下|怎么理解|如何理解|\bwhat\s+(?:is|are|does)\b|\bexplain\b|\bhow\s+does\b)/i;
-var CONCEPT_HINT_RE = /(?:^|[\n，。！？：:；;「」"'])([^\n，。！？：:；;「」"']{1,40}?)\s*(?:是什么(?:意思|东西|概念|原理|机制|作用)?|啥意思|什么意思)/;
-var CONCEPT_LEAD_HINT_RE = /(?:什么是|什么叫(?:做|作)?|帮我解释(?:一下)?|解释一下|科普一下|讲讲|介绍一下)\s*[「“『"'`]?([^\n，。！？?：:；;「」“”『』"'`]{2,36})/;
-var QUOTED_CONCEPT_RE = /[「“『"']([^「」“”『』"'\n]{2,32})[」”』"']\s*(?:是什么(?:意思|东西|概念|原理|机制|作用)?|啥意思|什么意思)/;
-var CONFUSE_Q_RE = /(?:没看懂|看不懂|不太懂|不懂|没理解|没明白|不太明白|不清楚|不知道它?(?:到底)?(?:干了|做了|是|怎么)|换个说法|举个例子|通俗(?:点|一点)|展开说说|能具体说)/i;
-var CONTRAST_Q_RE = /(?:为什么|为啥|为何|有什么(?:区别|不同|差异|变化|优缺点|好处|坏处|坑|关系|影响)|改之前和改之后|前后有什么变化|和.{1,20}的区别|\bvs\.?\b|底层(?:原理|机制)|trade-?off|\bwhy\s+(?:is|are|does|do|did|not)\b|\bdifference\s+between\b)/i;
-var HYPOTHESIS_Q_RE = /(?:还有人用吗|应该不用了|是不是意味着|原以为|我以为|原来不是|不是.{1,16}而是|误以为|难道不是|是这样吗|对不对|对吧|是吧|算是.{1,12}(?:吗|[?？])|\bright\s*\?|\bcorrect\s*\?)/i;
-var WORK_STATUS_RE = /(?:装好了(?:吧|吗)|已经安装了|好了吗|好了没|做完了没|完事了吗|快点做完|跑完了吗|弄了吗|有改动吗|发吧|提交发版|推上去|要不要|有没有必要|怎么改呢|怎么修|现在进度|在哪(?:里|儿)?|还有什么(?:需要|可以|没有)?(?:优化|改进|问题|改动|要改|要修|去掉|增加))/i;
-var TRIVIAL_ACK_RE = /^(?:ok|okay|yes|no|thx|thanks|got it|continue|go|done|好的|好吧|行|行吧|可以|谢谢|收到|继续|发吧|提交|\d+)$/i;
-var QUOTE_STRIP_RE = /“[^”]{0,800}”|「[^」]{0,800}」|『[^』]{0,800}』|"[^"\n]{0,400}"/g;
-var JOURNAL_META_RE = /(?:^(?:\d+[.)]\s*)?(?:我今天问出了|card walk[，,]|推翻你原本假设|录制视频|做视频|自动进阶版)|我来跟你讲一讲|我们来聊一聊|不如我们从.{0,12}来说一下|做口播视频|（\*\*.*\*\*）)/i;
-var JOURNAL_END_Q_RE = /(?:是什么(?:意思)?|啥意思|什么意思|怎么理解|如何理解)$/;
-var DOC_WRAPPER_RE = /(?:(?:看下|看看|读一下|评估一下|审视一下|审查一下|分析一下|改一下|润色一下|总结一下|翻译一下).{0,16}(?:以下|下面|这篇|这段|这个)?(?:文章|稿子|文稿|口播稿|视频稿|文案|脚本|对话|内容|截图|代码|PR|diff)|这篇文章写的怎么样|我又写了一篇稿子|帮我改稿|做口播视频的话|用来发在.{0,16}(?:稿子|文章|文案)|给出(?:你的)?(?:看法|评价|反馈)|给个评价|我来跟你讲一讲|审视一下.*(?:有没有|还有什么).*优化)/i;
-var TASK_CLAUSE_RE = /^(?:\/[a-z][\w-]*|帮我(?:把.{1,24}[改删移换加调]|改|写|修|删|查|审|评估|总结|翻译|润色|重排|整理|跑|提交|发版|部署|新建|创建|生成|重构|优化|实现|检查)|把.{1,40}(?:删了|删掉|改了|改掉|改成|移到|替换|去掉|合并|拆开|提交|推上去)|(?:请|麻烦)?(?:给出|给个)(?:你的)?(?:看法|评价|建议|反馈)|(?:继续|直接)?(?:往下做|按照?.*来改|部署上线|提交发版|审查一下|优化一下|改一下|修一下|重构一下|跑一下测试|走\s*[\w-]*skill))|(?:优化一下|审查一下|改一下|修一下|删了|删掉|部署上线|提交发版|来改|给出(?:你的)?看法|给个评价|走\s*[\w-]*skill)[。！!吧啊呀]*$/i;
-var META_PAREN_RE = /[（(][^）)\n]{0,60}(?:触发|生效|调用|命中|有没有走|走了|skill|hook|tool|plugin|debug)[^）)\n]{0,40}[）)]/gi;
-var LEAD_FILLER_RE = /^(?:(?:(?:另外|顺便|对了|还有|此外|顺带|不过|那么|那|顺手)(?:问一下|问下|请教一下|请教下)?[，,、:\s]*)|(?:(?:also|btw|by the way|side question)[,:\s]+))+/i;
-var POLITE_LEAD_RE = /^(?:请问|帮我问下|教我(?:一下)?|教教我)\s*(?=(?:什么|为啥|为什么|为何|怎么|如何|啥))/;
-var RHETORICAL_LEAD_RE = /^(?:比如|例如|举例来说|譬如)[，,\s:：]?/;
-var BARE_Q_RE = /^(?:什么|啥|为什么|为啥|为何|怎么|如何|是)?(?:意思|概念|原理|东西|呢|呀|啊|吗)?[?？]*$/;
-var ENG_CODE_RE = /(?:\b[\w.-]+\.(?:m?js|cjs|tsx?|jsx?|py|go|rs|java|swift|kt|rb|php|css|scss|html?|jsonc?|ya?ml|toml|lock|mdx?|sh|zsh|bash|sql|plist|xml|ini|cfg|conf|env|log|csv|txt|png|jpe?g|webp|gif|svg|pdf|mp4|mov)\b|https?\\?:\/\/|(?:^|[\s「（("'`])(?:~\/|\/(?:Users|home|etc|var|tmp|opt)\/|(?:src|test|scripts|docs|dist|build)\/[\w.-]+)|(?:^|\s)--[a-z][a-z0-9-]+|\b[a-z]{2,}[A-Z][a-z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\b|\b[a-z][a-z0-9]*_[a-z0-9_]{2,}\b|\b[A-Za-z_]\w*\([^)\n\u4e00-\u9fff]{0,40}\)|(?:^|[^\w-])(?:[\w-]+-(?:lint|arch|check|test|sync|build|deploy|hook|cli|mcp|skill|script|config|plugin|guard|modal|panel)|(?:lint|check|build|deploy|test|sync)-[a-z0-9-]+)\b)/;
-var ENG_OPS_RE = /(?:hook\s*误报|被拦截|报错|崩溃|不生效|没生效|不触发|触发.{1,28}了吗|仍未开启|未开启|尚未实现|还没做到|支不支持|不支持吗|兼容吗|在哪(?:里|儿)?同步|什么功能[，,]?在哪里|哪个文件|哪一行|什么项目提供|哪个插件|我(?:的)?电脑[上里]|本地(?:环境|配置|仓库|路径)|(?:改动|修改|重构|审查|提交|升级|合并).{0,12}(?:之后|后|完).{0,16}(?:变得怎么样|怎么样了|有什么变化|干了些什么)|不知道它?(?:到底)?(?:干了|做了)些?什么|结合现在(?:的)?实现|哪些已经能用|最少还要补什么|具体要怎么交接|怎么(?:配置|安装|部署|启动|排查|修|改)|如何修复)/i;
-var CONTEXT_Q_RE = /(?:^(?:这人|这个人|他|她|对方|楼主|评论区|上面这(?:句|段)).{0,16}(?:想要|说|指|问|表达|意思)|这(?:个|张|条|段|幅)?(?:表情包|梗图|截图|图片|照片|视频|音频|报错|日志|警告|链接|帖子|评论|消息|邮件|报错信息)是什么(?:意思)?)/;
-var DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|主包|体积红线|计时漏判|仅约\s*\d+\s*KB|插件配置|环境变量|硬编码路径|发版前|检查清单|版本号|双目标构建|脱敏校验|不可共享|绕法|快捷键|Windows\s*runner|POSIX\s*路径|path\.resolve|默认展开|折叠的空栏|点击.{0,8}按钮|设置\s*[→>])/i;
-var TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
-var VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
-var DIGEST_HEAD_RE = /^\s*-\s+昨天的问题[｜|](.*)$/;
-var DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
-var INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
-var STOP_WORDS = /* @__PURE__ */ new Set(["the", "and", "for", "with", "that", "this", "what", "why", "how", "does", "are", "was", "from", "into", "is", "it", "to", "of", "in", "on", "or", "an", "as", "by", "be"]);
-var AI_HEAD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)*(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?🤖(?:\s|$)/i;
-var AI_ROUND_RE = /^\s*(?:[-*+]|\d+[.)])\s+第\d+轮[：:]\s*\*\*任务\*\*[：:]\s*([\s\S]*?)(?:[；;]\s*\*\*结论\*\*[：:]\s*([\s\S]*?))?(?:\s*<!--[\s\S]*?-->)?\s*$/;
-function unwrapPromptWrappers(raw) {
-  const s = String(raw || ""), m = s.match(/<(?:user_message|user_query|USER_REQUEST)>\s*([\s\S]*?)\s*<\/(?:user_message|user_query|USER_REQUEST)>/i);
-  return (m && m[1].trim() ? m[1] : s).replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/gi, "").replace(/<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY|environment_context|user_instructions)\b[^>]*>[\s\S]*?<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY|environment_context|user_instructions)>/gi, "").trim();
+// src/alpha-log.js
+var helpedCache = /* @__PURE__ */ new WeakMap();
+var HELPED_TTL_MS = 30 * 1e3;
+function invalidateAlphaCache(vault) {
+  if (vault) helpedCache.delete(vault);
 }
-function parseBtwInput(raw) {
-  const s = String(raw || "");
-  if (CLAUDE_CMD_BTW_RE.test(s)) {
-    const am = CLAUDE_CMD_ARGS_RE.exec(s);
-    const body = am ? am[1] : s.replace(/<command-(?:name|message|args)>[\s\S]*?<\/command-(?:name|message|args)>/gi, "");
-    return { isBtw: true, text: unwrapPromptWrappers(body), origin: "slash-btw" };
-  }
-  const cleaned = unwrapPromptWrappers(s), dm = DSH_BTW_ZH_RE.exec(cleaned) || DSH_BTW_EN_RE.exec(cleaned);
-  if (dm) return { isBtw: true, text: dm[1].trim(), origin: "dsh-btw" };
-  const lm = LITERAL_BTW_RE.exec(cleaned);
-  return lm ? { isBtw: true, text: String(lm[1] || "").trim(), origin: "slash-btw" } : { isBtw: false, text: cleaned, origin: "" };
+function alphaKeyOf(item) {
+  const k = parseCwMeta(item?.text || "").key;
+  if (k && /^[A-Za-z0-9_-]+$/.test(k)) return k;
+  return deltaKey(`${item?.file?.path || ""}
+${stripCognitiveMarks(item?.text || "").slice(0, 160)}`);
 }
-function redactText(text, maxLen = 800) {
-  let out = String(text ?? "");
-  for (const re of SECRET_PATTERNS) out = out.replace(re, (m, p) => p ? `${p}[REDACTED]` : "[REDACTED]");
-  out = out.trim();
-  return out.length > maxLen ? `${out.slice(0, maxLen - 3)}...` : out;
-}
-function deltaKey(seed) {
-  const s = String(seed || "");
-  const h32 = (init) => {
-    let h = init;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return (h >>> 0).toString(16).padStart(8, "0");
-  };
-  return (h32(2166136261) + h32(2654435761)).slice(0, 12);
-}
-function stripPrefixes(line) {
-  return String(line || "").split(/\r?\n/, 1)[0].trim().replace(/^(?:[-*+]\s+)?(?:\d+[.)]\s+)?/, "").replace(/^(?:\[[ xX]\]\s+)?(?:(?:TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)?/i, "").replace(/^(?:🤖\s*)?(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?(?:🤖\s*|❓\s*|✍️\s*答[：:]\s*)?/, "").replace(/\s+\^[\w-]+$/, "").trim();
-}
-function pickQueryHint(text, hasConcept, probe, unquoted) {
-  if (hasConcept) {
-    const hm = CONCEPT_HINT_RE.exec(probe) || CONCEPT_HINT_RE.exec(unquoted);
-    const qm = !hm ? QUOTED_CONCEPT_RE.exec(text) : null;
-    const lm = !hm && !qm ? CONCEPT_LEAD_HINT_RE.exec(text) || CONCEPT_LEAD_HINT_RE.exec(probe) || CONCEPT_LEAD_HINT_RE.exec(unquoted) : null;
-    const m = hm || qm || lm;
-    if (m) {
-      let q = m[1].trim().replace(/^[-*+\s「"'`]+/, "").replace(lm ? /^(?:这个|那个|所谓|关于)\s*/i : /^(?:请问|另外|所以|那|这个|那个|帮我看看|关于|你(?:刚才|刚刚)?说的(?:这个|那个)?)\s*/i, "").replace(/[`"'」]+$/g, "").trim();
-      if (lm) q = q.replace(/(?:的?(?:概念|原理|机制|作用)|[呢呀啊吗])+$/, "").trim();
-      if (q.length >= 2 && q.length <= 36) return q;
-    }
-  }
-  const linkM = /\[\[([^\]|#\n]+)(?:[|#][^\]]*)?\]\]/.exec(text);
-  if (linkM && !/^\d{4}[-_]\d{2}[-_]\d{2}$/.test(linkM[1].trim())) return linkM[1].trim().split("/").pop();
-  const tokM = /\b[A-Za-z][A-Za-z0-9_+-]{2,28}\b/.exec(text);
-  if (tokM && !STOP_WORDS.has(tokM[0].toLowerCase())) return tokM[0];
-  const head = text.split(/[；;。！？?\n]/)[0].trim();
-  return head.length > 24 ? head.slice(0, 24) : head;
-}
-var OPEN_TO_CLOSE = { "「": "」", "『": "』", "“": "”", "（": "）", "(": ")", "[": "]" };
-var CLOSE_CHARS = new Set(Object.values(OPEN_TO_CLOSE));
-var stripQuotes = (s) => String(s || "").replace(QUOTE_STRIP_RE, " ").replace(/[「“『][^」”』\n]{24,}$/g, " ").replace(/\s+/g, " ").trim();
-var cleanClause = (s) => String(s || "").replace(META_PAREN_RE, "").trim().replace(LEAD_FILLER_RE, "").replace(POLITE_LEAD_RE, "").trim();
-var isEngDetail = (s) => ENG_CODE_RE.test(s) || ENG_OPS_RE.test(s) || CONTEXT_Q_RE.test(s);
-function splitTopClauses(text) {
-  const out = [], stack = [];
-  let buf = "", inTick = false;
-  const flush = (extra = "") => {
-    if (extra) buf += extra;
-    if (buf.trim()) out.push(buf.trim());
-    buf = "";
-  };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i], next = text[i + 1] || "";
-    if (ch === "`") {
-      inTick = !inTick;
-      buf += ch;
-      continue;
-    }
-    if (!inTick) {
-      if (OPEN_TO_CLOSE[ch]) {
-        stack.push(OPEN_TO_CLOSE[ch]);
-        buf += ch;
-        continue;
-      }
-      if (CLOSE_CHARS.has(ch) && stack[stack.length - 1] === ch) {
-        stack.pop();
-        buf += ch;
-        continue;
-      }
-      if (!stack.length) {
-        if (ch === "\n" || (ch === "," || ch === "，") && /^\s*(?:另外|顺便|对了|顺带)/.test(text.slice(i + 1))) {
-          flush();
-          continue;
-        }
-        if ("。！!？?；;".includes(ch) || ch === "." && /\s/.test(next) && !/(?:\bvs|\d)$/i.test(buf)) {
-          flush(ch);
-          continue;
-        }
-      }
-    }
-    buf += ch;
-  }
-  flush();
-  return out;
-}
-function classifyQuestion(rawText, { mode = "transcript", isBtw = false, isSideQuestion = false } = {}) {
-  const parsed = parseBtwInput(rawText), effBtw = Boolean(isBtw || isSideQuestion || parsed.isBtw);
-  const text = parsed.text.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-  if (text.replace(/\s+/g, "").length < 4 || SYSTEM_PREFIX_RE.test(text) || effBtw && TRIVIAL_ACK_RE.test(text)) return null;
-  const clauses = splitTopClauses(text);
-  if (!effBtw && mode === "journal" && (text.length > 80 || JOURNAL_META_RE.test(text))) return null;
-  if (!effBtw && mode !== "journal") {
-    const firstClean = cleanClause(clauses[0] || ""), firstUnq = stripQuotes(firstClean);
-    const firstIsQ = (CONCEPT_Q_RE.test(firstUnq) || CONFUSE_Q_RE.test(firstUnq)) && !isEngDetail(firstClean) && !DOC_WRAPPER_RE.test(firstClean);
-    const bullets = (text.match(/(?:^|\s)-\s+|\n\s*(?:\*|\+|\d+[.)])\s+/g) || []).length;
-    if (!firstIsQ && (text.length > 36 && DOC_WRAPPER_RE.test(text.slice(0, 140)) || text.length > 1200 || /^[「“]/.test(text) && text.length > 120 || bullets >= 2 && text.length > 160)) return null;
-  }
-  const qClauses = [], plainBtwClauses = [];
-  for (const rawC of clauses) {
-    if (!effBtw && clauses.length >= 4 && text.length > 260 && (/^[「“>#]/.test(rawC) || /\s-\s+/.test(rawC))) break;
-    const c = cleanClause(rawC), unq = stripQuotes(c);
-    if (c.replace(/\s+/g, "").length < 4 || TRIVIAL_ACK_RE.test(c) || BARE_Q_RE.test(c)) continue;
-    if (/^[「“『]/.test(c) && unq.replace(/[?？。！!，,\s]/g, "").length < 2) continue;
-    if (!effBtw && (clauses.length >= 3 || text.length > 140) && RHETORICAL_LEAD_RE.test(c) || isEngDetail(c)) continue;
-    const cConcept = CONCEPT_Q_RE.test(unq), cConfuse = CONFUSE_Q_RE.test(unq), cContrast = CONTRAST_Q_RE.test(unq), cHypo = HYPOTHESIS_Q_RE.test(unq);
-    if (TASK_CLAUSE_RE.test(unq) && !cConcept && !cConfuse) continue;
-    if (WORK_STATUS_RE.test(unq) && !cConcept && !cConfuse && !/改之前和改之后|还有人用吗|有什么(?:区别|变化)/.test(unq)) continue;
-    if (cConcept || cConfuse || cContrast || cHypo) qClauses.push(c);
-    else if (effBtw && !TASK_CLAUSE_RE.test(unq)) plainBtwClauses.push(c);
-  }
-  const kept = qClauses.length ? qClauses : effBtw ? plainBtwClauses : [];
-  if (!kept.length) return null;
-  const finalText = kept.reduce((acc, cur) => acc ? /[。！？；：]$/.test(acc) ? `${acc}${cur}` : `${acc} ${cur}` : cur, "");
-  const unquoted = stripQuotes(finalText), probe = unquoted.slice(0, 600);
-  const hasConcept = CONCEPT_Q_RE.test(unquoted), hasConfuse = CONFUSE_Q_RE.test(unquoted), hasContrast = CONTRAST_Q_RE.test(unquoted), hasHypo = HYPOTHESIS_Q_RE.test(unquoted);
-  if (!effBtw && mode === "journal" && /[；;。)）]$/.test(finalText) && !/[?？]/.test(finalText) && !JOURNAL_END_Q_RE.test(unquoted) && !/^(?:为什么|为啥|为何|没看懂|看不懂|不太懂|解释一下|讲讲|介绍一下)/.test(unquoted)) return null;
-  const reasons = [effBtw && "btw", hasConcept && "concept", hasConfuse && "confuse", hasContrast && "contrast", hasHypo && "hypothesis"].filter(Boolean);
-  const isP0 = hasConcept || hasConfuse, baseScore = isP0 ? 80 : hasContrast || hasHypo ? 60 : 45;
-  const suggestedType = /(?:原以为|误以为|原来不是|不是.{1,16}而是)/.test(probe) ? "#ct/correction" : hasContrast ? "#ct/contrast" : "#ct/term";
-  return { tier: isP0 ? "P0" : "P1", baseScore, score: baseScore + (effBtw ? BTW_WEIGHT_BONUS : 0), isBtw: effBtw, reasons, queryHint: pickQueryHint(finalText, hasConcept, probe, unquoted), suggestedType, text: finalText };
-}
-function safeLineSrc(relPath, lineStr, lineNo) {
-  const bm = /\s\^([\w-]+)\s*$/.exec(lineStr || "");
-  return bm && !INTERNAL_ID_RE.test(bm[1]) ? `${relPath}#^${bm[1]}` : `${relPath}#L${lineNo}`;
-}
-function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false } = {}) {
-  const content = String(raw || "");
-  if (/^---\r?\n[\s\S]*?\bprivate\s*:\s*true\b[\s\S]*?\r?\n---/.test(content)) return [];
-  const lines = content.split(/\r?\n/), out = [];
-  const outOfRange = (d) => startDate && d < startDate || endDate && d > endDate;
-  let fence = null, inLayout = false, aiIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
-  const indentOf = (l) => (l.match(/^\s*/)?.[0] || "").replace(/\t/g, "    ").length;
-  const push = (seed, line, ln, d, obj) => out.push({
-    key: deltaKey(seed),
-    projects: [],
-    seen: 1,
-    src: safeLineSrc(relPath, line, ln),
-    date: d,
-    answer: "",
-    prevAsk: "",
-    ...obj
-  });
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i], fm = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fm) {
-      if (fence === null) fence = fm[1][0];
-      else if (fence === fm[1][0]) fence = null;
-      continue;
-    }
-    if (fence !== null) continue;
-    if (/<!--\s*agent-deck:layout:start\s*-->/i.test(line)) {
-      inLayout = true;
-      continue;
-    }
-    if (/<!--\s*agent-deck:layout:end\s*-->/i.test(line)) {
-      inLayout = false;
-      aiIndent = -1;
-      continue;
-    }
-    if (inLayout && !includeAiRounds) continue;
-    const isList = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), w = indentOf(line);
-    if (aiIndent >= 0) {
-      if (isList && w > aiIndent) {
-        if (includeAiRounds && !outOfRange(fileDate)) {
-          const rm = AI_ROUND_RE.exec(line), cls2 = rm && classifyQuestion(rm[1], { mode: "transcript" });
-          if (cls2) push(`ai
-${relPath}
-${cls2.text}`, line, i + 1, fileDate, {
-            tier: cls2.tier,
-            baseScore: cls2.baseScore,
-            score: cls2.score,
-            isBtw: cls2.isBtw,
-            source: "journal:ai-round",
-            reasons: cls2.reasons,
-            query: cls2.queryHint,
-            text: redactText(cls2.text, 600),
-            answer: redactText(rm[2] || "", 400),
-            suggestedType: cls2.suggestedType
-          });
-        }
-        continue;
-      }
-      if (!isList && line.trim() && w > 0) continue;
-      aiIndent = -1;
-    }
-    if (inLayout) {
-      if (!outOfRange(fileDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
-      continue;
-    }
-    if (digestMode && (isList && w <= digestIndent || !isList && /^\S/.test(line))) digestMode = false;
-    const dh = DIGEST_HEAD_RE.exec(line);
-    if (dh) {
-      digestMode = true;
-      digestIndent = w;
-      const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
-      digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
-      continue;
-    }
-    if (digestMode && isList && w > digestIndent) {
-      const wantDate = digestOrigin || fileDate;
-      if (!outOfRange(wantDate)) {
-        const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim(), ans = [];
-        let k = i + 1;
-        while (k < lines.length && (!lines[k].trim() || indentOf(lines[k]) > w)) {
-          if (lines[k].trim()) ans.push(lines[k].replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim());
-          k++;
-        }
-        if (qText.length >= 4) push(`digest
-${relPath}
-${qText}`, line, i + 1, wantDate, {
-          tier: "P0",
-          baseScore: 90,
-          score: 90,
-          isBtw: false,
-          source: "journal:digest",
-          reasons: ["digest"],
-          query: pickQueryHint(qText, false, qText, qText),
-          text: redactText(qText, 600),
-          answer: redactText(ans.join("\n"), 400),
-          suggestedType: "#ct/term"
-        });
-        i = k - 1;
-      }
-      continue;
-    }
-    if (outOfRange(fileDate) || !isList) continue;
-    if (AI_HEAD_RE.test(line)) {
-      aiIndent = w;
-      continue;
-    }
-    if (/==[^=\n]+==|(?:^|\s)#card(?:\s|$)/.test(line)) continue;
-    const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body);
-    const isQMark = /^\s*(?:[-*+]|\d+[.)])\s+❓(?:\s|$)/.test(line), isAns = /^\s*(?:[-*+]|\d+[.)])\s+✍️\s*答[：:]/.test(line);
-    if (termM || verifyM || isQMark || isAns) {
-      const baseScore = isAns ? 65 : 100;
-      push(`marker
-${relPath}
-${body}`, line, i + 1, fileDate, {
-        tier: isAns ? "P1" : "P0",
-        baseScore,
-        score: baseScore,
-        isBtw: false,
-        source: "journal:marker",
-        reasons: [termM ? "termFix" : verifyM ? "verify" : isQMark ? "qMark" : "userAns"],
-        query: termM ? termM[1].trim() : pickQueryHint(body, false, body, body),
-        text: redactText(body, 600),
-        suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term"
-      });
-      continue;
-    }
-    const cls = classifyQuestion(body, { mode: "journal" });
-    if (cls) push(`jq
-${relPath}
-${cls.text}`, line, i + 1, fileDate, {
-      tier: cls.tier,
-      baseScore: cls.baseScore,
-      score: cls.score,
-      isBtw: cls.isBtw,
-      source: "journal:question",
-      reasons: cls.reasons,
-      query: cls.queryHint,
-      text: redactText(cls.text, 600),
-      suggestedType: cls.suggestedType
-    });
-  }
-  return out;
-}
-function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "" } = {}) {
-  const fmM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(raw || ""));
-  if (!fmM) return null;
-  const fm = fmM[1], body = fmM[2].trim();
-  if (!body || /^\s*private\s*:\s*true\b/m.test(fm)) return null;
-  const status = /^\s*status\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
-  if (status === "rejected" || status === "superseded") return null;
-  const verdict = /^\s*verdict\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
-  const kind = /^\s*kind\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "", isRefuted = verdict === "refuted";
-  if (!isRefuted && kind !== "lesson" && kind !== "pattern") return null;
-  const d = /^\s*(?:statusAt|updatedAt|createdAt|date)\s*:\s*["']?(\d{4}-\d{2}-\d{2})/m.exec(fm)?.[1] || "";
-  if (d && (memoryStart && d < memoryStart || endDate && d > endDate)) return null;
-  const proj = /^\s*project\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || "";
-  const id = /^\s*id\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || deltaKey(`dream
-${relPath}`);
-  const firstLine = body.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#")) || body;
-  if (!isRefuted && DREAM_AI_CODE_RE.test(firstLine)) return null;
-  const baseScore = isRefuted ? 100 : 35;
+function entryLine(item, day, tag = "") {
+  const key = alphaKeyOf(item);
+  const clean = stripCognitiveMarks(item?.text || "");
+  const linkM = clean.match(/\[\[([^\]|#\n]+)/);
+  const topic = linkM ? linkM[1].trim() : "";
+  const src = item?.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
   return {
-    key: id,
-    tier: isRefuted ? "P0" : "P2",
-    baseScore,
-    score: baseScore,
-    isBtw: false,
-    source: "dream",
-    reasons: [isRefuted ? "refuted" : "dream"],
-    projects: proj ? [proj] : [],
-    seen: 1,
-    src: `${relPath}#L1`,
-    date: d || endDate,
-    query: pickQueryHint(firstLine, false, firstLine, firstLine),
-    text: redactText(firstLine, 600),
-    answer: "",
-    prevAsk: "",
-    suggestedType: isRefuted ? "#ct/correction" : "#ct/check"
+    key,
+    line: `- ${day} \`${key}\`` + (tag ? ` [${tag}]` : "") + (topic ? ` [[${topic}]]` : "") + (src ? ` · ${src}` : "")
   };
 }
-function parseDismissedKeys(raw) {
-  const out = /* @__PURE__ */ new Set();
-  for (const line of String(raw || "").split(/\r?\n/)) {
-    const m = DISMISSED_RE.exec(line);
-    if (m) out.add(m[2]);
-  }
-  return out;
+async function readHelpedEntries(plugin) {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || "");
+  const vault = plugin.app?.vault;
+  if (!inboxDir || !vault) return [];
+  const logPath = `${inboxDir}/_helped.md`;
+  const cached = helpedCache.get(vault);
+  if (cached && cached.logPath === logPath && Date.now() - cached.at < HELPED_TTL_MS) return cached.entries;
+  const f = vault.getAbstractFileByPath(logPath);
+  const raw = f ? await vault.cachedRead(f) : "";
+  const entries = raw ? parseDeltaLogEntries(raw) : [];
+  helpedCache.set(vault, { at: Date.now(), logPath, entries });
+  return entries;
 }
-function parsePendingKeys(raw) {
-  const out = /* @__PURE__ */ new Set();
-  for (const seg of splitFenceSegments(raw)) if (!seg.fenced) for (const line of seg.lines) {
-    const k = parseCwMeta(line).key;
-    if (k) out.add(k);
-  }
-  return out;
+async function readHelpedCount(plugin, item) {
+  if (!item || !trimSlashes(plugin.settings?.inboxFolder || "")) return 0;
+  const entries = await readHelpedEntries(plugin);
+  if (!entries.length) return 0;
+  const k = alphaKeyOf(item);
+  const src = item.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
+  let count = 0;
+  for (const e of entries) if (e.key === k || src && e.src === src) count++;
+  return count;
 }
-function tokenize(text) {
-  const out = /* @__PURE__ */ new Set(), s = String(text || "").toLowerCase();
-  for (const m of s.matchAll(/\b[a-z0-9_+-]{2,24}\b/g)) if (!STOP_WORDS.has(m[0]) && !/^\d+$/.test(m[0])) out.add(m[0]);
-  const cjk = s.replace(/[^\u4e00-\u9fff]/g, "");
-  for (let i = 0; i + 1 < cjk.length; i++) out.add(cjk.slice(i, i + 2));
-  return out;
-}
-function jaccard(a, b) {
-  if (!a.size || !b.size) return 0;
-  let inter = 0;
-  for (const x of a) if (b.has(x)) inter++;
-  return inter / (a.size + b.size - inter);
-}
-function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new Set(), pendingKeys = /* @__PURE__ */ new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
-  let skippedDismissed = 0, skippedPending = 0;
-  const filtered = [];
-  for (const it of rawItems || []) {
-    if (!it?.key) continue;
-    if (dismissedKeys.has(it.key)) {
-      skippedDismissed++;
-      continue;
-    }
-    if (pendingKeys.has(it.key)) {
-      skippedPending++;
-      continue;
-    }
-    filtered.push({ ...it, _tok: tokenize(it.text), _dates: new Set(it.date ? [it.date] : []) });
-  }
-  const cmp = (a, b) => b.score - a.score || (b.isBtw ? 1 : 0) - (a.isBtw ? 1 : 0) || String(b.date || "").localeCompare(String(a.date || "")) || String(a.key).localeCompare(String(b.key));
-  filtered.sort(cmp);
-  const deduped = [];
-  for (const it of filtered) {
-    const dup = deduped.find((ex) => ex.key === it.key || it._tok.size >= 2 && jaccard(it._tok, ex._tok) >= 0.65);
-    if (!dup) {
-      deduped.push(it);
-      continue;
-    }
-    dup.isBtw = Boolean(dup.isBtw || it.isBtw);
-    for (const r of it.reasons || []) if (!dup.reasons.includes(r)) dup.reasons.push(r);
-    for (const pr of it.projects || []) if (!dup.projects.includes(pr)) dup.projects.push(pr);
-    if (it.date) dup._dates.add(it.date);
-    dup.seen = Math.max(dup.seen || 1, dup._dates.size);
-    dup.baseScore = Math.max(dup.baseScore || 0, it.baseScore || 0);
-    dup.score = Math.min(130, dup.baseScore + (dup.isBtw ? BTW_WEIGHT_BONUS : 0) + Math.min(3, Math.max(0, dup.seen - 1)) * 10);
-    if (!dup.answer && it.answer) dup.answer = it.answer;
-    if (!dup.prevAsk && it.prevAsk) dup.prevAsk = it.prevAsk;
-    if (!dup.parentTitle && it.parentTitle) {
-      dup.parentTitle = it.parentTitle;
-      dup.parentSid = it.parentSid || dup.parentSid || "";
-    }
-    if (dup.tier !== "P0" && it.tier === "P0") dup.tier = "P0";
-  }
-  deduped.sort(cmp);
-  const p2 = deduped.filter((c) => c.tier === "P2"), primary = deduped.filter((c) => c.tier !== "P2");
-  const dreamSlots = Math.min(dreamQuota, p2.length, maxCandidates);
-  const picked = [...primary.slice(0, Math.max(0, maxCandidates - dreamSlots)), ...p2.slice(0, dreamSlots)];
-  const cardLows = picked.length && existingCards.length ? existingCards.map((card) => ({ card, low: String(card.text || "").toLowerCase() })) : [];
-  const clean = picked.map(({ _tok, _dates, ...c }) => {
-    const qLow = String(c.query || "").trim().toLowerCase();
-    const hit = qLow.length >= 2 ? cardLows.find((x) => x.low.includes(qLow))?.card : null;
-    const existingCardRef = hit ? `${hit.file.path}#L${hit.line + 1}` : "";
-    return { ...c, hasCard: !!existingCardRef, existingCardRef };
-  });
-  return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPending } };
-}
-var sanitizeCwVal = (s) => String(s || "").replace(/-->/g, "->").replace(/[\r\n]+/g, " ").trim().replace(/;/g, "%3B");
-function buildCwComment({ src = "", cool = "", seen = 1, reason = "", key = "" } = {}) {
-  const parts = [src && `src=${sanitizeCwVal(src)}`, seen > 1 && `seen=${seen}`, cool && `cool=${sanitizeCwVal(cool)}`, reason && `reason=${sanitizeCwVal(reason)}`, key && `key=${sanitizeCwVal(key)}`].filter(Boolean);
-  return parts.length ? `<!-- cw:${parts.join(";")} -->` : "";
-}
-function buildTemplateDraft(cand, { coolIso = "", style = "card", typeTag = "", reasonLabel = "" } = {}) {
-  const tag = /^#ct\/[a-z0-9-]+$/i.test(typeTag) ? typeTag.toLowerCase() : cand.suggestedType || "#ct/term";
-  const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-  const topic = (cand.query || cand.text || "").replace(/\s+/g, " ").trim().slice(0, 48);
-  const linkPrefix = cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : topic && !topic.includes("[[") ? `[[${topic}]] ` : "";
-  const q = String(cand.text || "").replace(/\s+/g, " ").trim(), ans = String(cand.answer || "").replace(/\r\n/g, "\n").trim();
-  if (style === "cloze") {
-    const ansOne = (ans.split("\n")[0] || topic || "核心要点").replace(/==/g, "").slice(0, 120);
-    return `- ${linkPrefix}${q}：==${ansOne}== ${tag}${cw ? " " + cw : ""}`;
-  }
-  const bodyLine = ans ? ans.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 3).join(" ") : "（待补充核心答案）";
-  return `- ${linkPrefix}${q} ${tag} #card${cw ? " " + cw : ""}
-  - ${bodyLine}`;
-}
-function buildTutorQueueLine(cand, { todayIso = "", reasonLabel = "" } = {}) {
-  const cw = buildCwComment({ src: cand.src, cool: todayIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-  const summary = String(cand.text || "").replace(/\s+/g, " ").trim().slice(0, 110);
-  return `- [ ] ${cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : ""}${summary} #ct/tutor${cw ? " " + cw : ""}`;
-}
-function buildDeltaCardPrompt(cand, { langCode = "zh", coolIso = "" } = {}) {
-  const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: cand.isBtw ? "/btw" : "", key: cand.key });
-  const zh = langCode === "zh";
-  return [
-    zh ? "请把下面的提问与回答改写成 1 张原子化 Obsidian 闪卡（纯 Markdown 列表，不要代码块包裹）：" : "Rewrite the Q&A below into 1 atomic Obsidian flashcard (plain Markdown list, no code fence):",
-    zh ? "- 问答卡格式：`- 题目 #ct/term #card` 换行 `  - 答案`（`#ct/*` 必须在 `#card` 之前，可选 `#ct/term | #ct/contrast | #ct/correction | #ct/check`）" : "- Q&A: `- Question #ct/term #card` then `  - Answer` (`#ct/*` MUST precede `#card`)",
-    zh ? "- 或挖空卡格式：`- 命题里挖出 1-2 个 ==关键概念== #ct/term`" : "- Or cloze: `- Statement with ==key concept== #ct/term`",
-    zh ? `- 保留真实概念双链 \`[[概念]]\`，并在第一行末尾附上：\`${cw}\`` : `- Keep relevant \`[[Concept]]\` wikilinks and append on line 1: \`${cw}\``,
-    `${zh ? "提问" : "Question"}：${cand.text}`,
-    cand.prevAsk ? `${zh ? "前文追问" : "Prior turn"}：${cand.prevAsk}` : "",
-    cand.answer ? `${zh ? "参考回答" : "Answer context"}：${cand.answer}` : ""
-  ].filter(Boolean).join("\n");
-}
-function buildBatchDeltaPrompt(cands, { langCode = "zh", todayIso = "", coolIso = "", inboxFolder = "Card Inbox" } = {}) {
-  const list = (cands || []).slice(0, 8).map((c, idx) => `${idx + 1}. [${c.isBtw ? "/btw · " : ""}${c.tier}] (${c.src}) ${c.text}${c.answer ? `
-   Ans: ${c.answer.slice(0, 180)}` : ""}`).join("\n");
-  return langCode === "zh" ? `请按 Cognitive Delta 4 桶规则分流以下近期提问（重点关注 \`/btw\` 旁问），严格控制在 1-2 张 SRS 草稿并写入 \`${inboxFolder}/${todayIso}.md\`（#ct/* 在 #card 前，附 \`<!-- cw:src=...;cool=${coolIso};key=... -->\`），概念心智模型写入 \`${inboxFolder}/Tutor Queue.md\`：
-${list}` : `Triage the recent questions below into Cognitive Delta buckets (prioritizing \`/btw\` side-questions). Keep SRS drafts to 1-2 cards in \`${inboxFolder}/${todayIso}.md\` (#ct/* before #card, with \`<!-- cw:src=...;cool=${coolIso};key=... -->\`) and route mental models to \`${inboxFolder}/Tutor Queue.md\`:
-${list}`;
-}
-function normalizeLlmDraft(rawReply, cand, { coolIso = "", reasonLabel = "" } = {}) {
-  const text = String(rawReply || "").trim().replace(/^```(?:markdown|md)?\s*\r?\n/i, "").replace(/\r?\n```\s*$/, "").trim();
-  if (!text) return buildTemplateDraft(cand, { coolIso, reasonLabel });
-  const lines = text.split(/\r?\n/);
-  if (!/^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[0])) lines[0] = `- ${lines[0].trimStart()}`;
-  lines[0] = lines[0].replace(/(#(?:card|flashcard|reversed)(?:-\w+)?)\s+(#ct\/[a-z0-9-]+)/i, "$2 $1");
-  if (!/<!--\s*cw:/.test(lines[0])) {
-    const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-    if (cw) {
-      const bid = lines[0].match(/(\s+\^[\w-]+\s*)$/);
-      lines[0] = bid ? `${lines[0].slice(0, bid.index)} ${cw}${bid[1]}` : `${lines[0].replace(/[ \t]+$/, "")} ${cw}`;
-    }
-  }
-  return lines.join("\n");
-}
-
-// src/tutor-llm.js
-var import_obsidian9 = require("obsidian");
-var TUTOR_ENGINES = ["auto", "agent-deck", "builtin"];
-var TUTOR_PROVIDERS = ["openai", "anthropic", "gemini"];
-var TUTOR_DEFAULTS = {
-  openai: { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
-  anthropic: { url: "https://api.anthropic.com/v1/messages", model: "claude-sonnet-4-20250514" },
-  gemini: { url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash" }
-};
-var normalizeTutorProvider = (v) => TUTOR_PROVIDERS.includes(v) ? v : "openai";
-var normalizeTutorEngine = (v) => TUTOR_ENGINES.includes(v) ? v : "auto";
-function resolveTutorEngine(setting, hasAgentDeck) {
-  if (!hasAgentDeck) return "builtin";
-  return normalizeTutorEngine(setting) === "builtin" ? "builtin" : "agent-deck";
-}
-var isLocalEndpoint = (url) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url || "").trim());
-function hasTutorCredentials(s) {
-  const p = normalizeTutorProvider(s?.tutorProvider);
-  return !!(String(s?.tutorApiKey || "").trim() || p === "openai" && isLocalEndpoint(s?.tutorBaseUrl));
-}
-function normalizeProviderUrl(provider, rawUrl, model) {
-  const p = normalizeTutorProvider(provider);
-  const u = trimSlash(String(rawUrl || "").trim());
-  if (p === "openai") {
-    if (!u) return TUTOR_DEFAULTS.openai.url;
-    return /\/chat\/completions$/i.test(u) ? u : `${u}/chat/completions`;
-  }
-  if (p === "anthropic") {
-    if (!u) return TUTOR_DEFAULTS.anthropic.url;
-    if (/\/messages$/i.test(u)) return u;
-    return /\/v1$/i.test(u) ? `${u}/messages` : `${u}/v1/messages`;
-  }
-  const base = u || TUTOR_DEFAULTS.gemini.url;
-  if (base.includes(":generateContent")) return base;
-  return `${base}/models/${encodeURIComponent(model || TUTOR_DEFAULTS.gemini.model)}:generateContent`;
-}
-function buildTutorSystemPrompt({ langCode, revealed, cardMdText, pathLoc, typeLabel, lapses, leechThreshold }) {
-  const zh = langCode === "zh";
-  const leechLine = leechThreshold > 0 && Number(lapses) >= leechThreshold ? zh ? `
-- 遗忘次数：${lapses} 次（水蛭卡）` : `
-- Lapses: ${lapses} (leech)` : "";
-  if (zh) {
-    const stateRule2 = revealed ? "用户已揭开答案，仍觉得没真懂。请针对核心机制、适用边界或反直觉坑点，先让用户用自己的话解释一遍，再逐层追问薄弱处。" : "用户尚未揭开答案且卡壳了。严禁直接剧透答案、选项或 `==...==` / `{{c1::...}}` 挖空里的词；只能用前置提示或类比引导用户自己推理出来。";
-    return [
-      "你是 Socratic Tutor（苏格拉底式导师），围绕下方正在复习的卡片做精准、克制的引导式追问：",
-      "1. 每次只问 1 个简短问题，问题末尾立刻停住；不要一口气长篇大论，不要在问题后面附带提示或答案，也不要客套夸奖。",
-      `2. ${stateRule2}`,
-      "3. 当用户答偏时，用更小的反例或窄问题暴露矛盾；连续卡壳 2-3 次或用户明确说「直接告诉我」时，先用 2-4 句话点破，再换个角度考一次。",
-      "4. 仅在发现卡片本身表述不清或太碎导致卡壳时，最后顺手给 1 条更清晰的改写建议（问答卡注意 `#ct/*` 写在 `#card` 前）或建议删卡。",
-      "",
-      `- 卡型：${typeLabel || "卡片"}`,
-      `- 来源：${pathLoc || "笔记"}${leechLine}`,
-      "- 卡片内容：",
-      cardMdText || ""
-    ].join("\n");
-  }
-  const stateRule = revealed ? "The user has revealed the answer and wants deeper clarity. Probe the underlying mechanism, boundary conditions, or edge cases by asking them to explain it in their own words first." : "The user has NOT revealed the card yet and is stuck. NEVER spoil the answer or reveal text inside `==...==` / `{{c1::...}}`; give only minimal analogies or leading questions so they can derive it.";
-  return [
-    "You are a concise Socratic Tutor helping the user dive into the flashcard below:",
-    "1. Ask ONE short probing question at a time and stop right after it; do not lecture, append hints after the question, or flatter.",
-    `2. ${stateRule}`,
-    "3. When the user is off-track, expose the flaw with a narrower follow-up or counterexample. Only explain directly in 2-4 sentences after 2-3 failed tries or if they say “just tell me”, then re-test from another angle.",
-    "4. Only if a real gap stems from a poorly phrased card, propose 1 sharper rewrite (keeping `#ct/*` before `#card` for Q&A) or suggest dropping it.",
-    "",
-    `- Type: ${typeLabel || "Card"}`,
-    `- Source: ${pathLoc || "Note"}${leechLine}`,
-    "- Card:",
-    cardMdText || ""
-  ].join("\n");
-}
-function buildTutorRequest(settings, system, messages) {
-  const prov = normalizeTutorProvider(settings?.tutorProvider);
-  const key = String(settings?.tutorApiKey || "").trim();
-  const model = String(settings?.tutorModel || "").trim() || TUTOR_DEFAULTS[prov].model;
-  const url = normalizeProviderUrl(prov, settings?.tutorBaseUrl, model);
-  const headers = {};
-  let body;
-  if (prov === "anthropic") {
-    if (key) headers["x-api-key"] = key;
-    headers["anthropic-version"] = "2023-06-01";
-    body = { model, max_tokens: 1024, system, messages: messages.map((m) => ({ role: m.role, content: m.content })) };
-  } else if (prov === "gemini") {
-    if (key) headers["x-goog-api-key"] = key;
-    body = {
-      systemInstruction: { parts: [{ text: system }] },
-      contents: messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] }))
-    };
-  } else {
-    if (key) headers.Authorization = `Bearer ${key}`;
-    body = { model, messages: [{ role: "system", content: system }, ...messages.map((m) => ({ role: m.role, content: m.content }))] };
-  }
-  return { url, method: "POST", contentType: "application/json", headers, body: JSON.stringify(body), throw: false };
-}
-function parseTutorResponse(provider, status, json, text = "") {
-  if (status < 200 || status >= 300) {
-    const errMsg = json?.error?.message || json?.message || (typeof json?.error === "string" ? json.error : "") || String(text || "").slice(0, 160) || `HTTP ${status}`;
-    throw new Error(errMsg);
-  }
-  const prov = normalizeTutorProvider(provider);
-  let reply;
-  if (prov === "anthropic") {
-    reply = (json?.content || []).filter((b) => b?.type === "text" && b.text).map((b) => b.text).join("\n");
-  } else if (prov === "gemini") {
-    reply = (json?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || "").join("\n");
-  } else {
-    const c = json?.choices?.[0]?.message?.content;
-    reply = typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b?.text || "").join("\n") : "";
-  }
-  const trimmed = reply.trim();
-  if (!trimmed) throw new Error("Empty response");
-  return trimmed;
-}
-async function callTutorLlm(settings, system, messages) {
-  const req = buildTutorRequest(settings, system, messages);
-  const r = await withTimeout((0, import_obsidian9.requestUrl)(req), TUTOR_TIMEOUT_MS, "timeout");
-  let json = null;
-  try {
-    json = r.json;
-  } catch {
-  }
-  return parseTutorResponse(settings?.tutorProvider, r.status ?? 200, json, String(r.text || ""));
-}
-
-// src/harvest.js
-function getAgentDeckPlugin(plugin) {
-  return !plugin?.mobile && plugin?.app?.plugins?.plugins?.["agent-deck"] || null;
-}
-function getAgentDeckQuestionsApi(plugin) {
-  const ad = getAgentDeckPlugin(plugin);
-  return typeof ad?.api?.getRecentQuestions === "function" ? ad.api.getRecentQuestions : null;
-}
-async function enableDefaultInbox(plugin, langCode = "en") {
-  const s = plugin.settings;
-  if (!trimSlashes(s.inboxFolder || "")) s.inboxFolder = "Card Inbox";
-  if (!String(s.cardTypes || "").trim()) {
-    const zh = langCode === "zh";
-    s.cardTypes = zh ? "术语：#ct/term\n辨析：#ct/contrast\n纠错：#ct/correction\n验收：#ct/check" : "Term: #ct/term\nContrast: #ct/contrast\nCorrection: #ct/correction\nCheck: #ct/check";
-    s.typeBoost = zh ? { "术语": 0.5, "辨析": 1.2, "纠错": 1.8, "验收": 1.5 } : { Term: 0.5, Contrast: 1.2, Correction: 1.8, Check: 1.5 };
-  }
-  plugin.poolService.cache = null;
-  await plugin.saveSettings?.();
-  return trimSlashes(s.inboxFolder);
-}
-function dreamFolders(plugin) {
-  const ad = getAgentDeckPlugin(plugin);
-  const cfgDir = trimSlashes(ad?.settings?.dream?.dir || ad?.settings?.dream?.memoryDir || ad?.settings?.memoryDir || "");
-  const cands = [cfgDir, "Agent Deck/记忆", "Agent Deck/memories"].filter(Boolean);
-  return [...new Set(cands)];
-}
-function parseBtwFeed(raw, { startDate = "", endDate = "" } = {}) {
-  const m = /```json\r?\n([\s\S]*?)\r?\n```(?:\s*$)/m.exec(String(raw || ""));
-  if (!m) return [];
-  let rows;
-  try {
-    rows = JSON.parse(m[1]);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(rows)) return [];
-  return rows.filter((r) => {
-    if (!r || typeof r !== "object" || !String(r.ask || "").trim()) return false;
-    const d = String(r.date || "");
-    return !d || (!startDate || d >= startDate) && (!endDate || d <= endDate);
-  });
-}
-function pushTranscriptQuestion(rawItems, r, endDate, fallbackPrefix = "agent") {
-  const cls = classifyQuestion(r?.ask, { mode: "transcript", isBtw: !!r?.isBtw, isSideQuestion: !!r?.isSideQuestion });
-  if (!cls) return;
-  const src = String(r.src || `${r.client || r.agent || fallbackPrefix}:${r.sid || "s"}#R${r.round || 1}`);
-  rawItems.push({
-    key: deltaKey(`${r.client || r.agent}
-${r.sid}
-${r.round}
-${cls.text}`),
-    tier: cls.tier,
-    baseScore: cls.baseScore,
-    score: cls.score,
-    isBtw: cls.isBtw,
-    btwOrigin: String(r.btwOrigin || ""),
-    source: `transcript:${r.agent || r.client || fallbackPrefix}`,
-    parentSid: String(r.parentSid || ""),
-    parentTitle: String(r.parentTitle || ""),
-    reasons: cls.reasons,
-    projects: r.project ? [r.project] : [],
-    seen: 1,
-    src,
-    date: r.date || endDate,
-    query: cls.queryHint,
-    text: redactText(cls.text, 600),
-    answer: redactText(r.said || "", 400),
-    prevAsk: redactText(r.prevAsk || "", 120),
-    suggestedType: cls.suggestedType
-  });
-}
-async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dreamQuota = 3 } = {}) {
-  const vault = plugin.app.vault;
-  const endDate = plugin.tracker.businessDay();
-  const startDate = shiftIsoDay(endDate, -(Math.max(1, Number(days) || 1) - 1));
-  const maxJournalDate = shiftIsoDay(endDate, 1);
-  const memoryStart = shiftIsoDay(endDate, -(Math.max(days, 14) - 1));
-  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  const ex = plugin.poolService.excludeList();
-  const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
-  const priv = plugin.poolService.privateRe();
-  const dismissedKeys = /* @__PURE__ */ new Set();
-  const pendingKeys = /* @__PURE__ */ new Set();
-  const files = vault.getMarkdownFiles();
-  if (inboxDir) {
-    const dismissedFile = vault.getAbstractFileByPath(`${inboxDir}/_dismissed.md`);
-    if (dismissedFile) {
-      for (const k of parseDismissedKeys(await vault.cachedRead(dismissedFile))) dismissedKeys.add(k);
-    }
-    for (const f of files) {
-      if (!f.path.startsWith(inboxDir + "/") || f.basename.startsWith("_")) continue;
-      for (const k of parsePendingKeys(await vault.cachedRead(f))) pendingKeys.add(k);
-    }
-  }
-  const rawItems = [];
-  let usedAgentDeck = false;
-  const getQuestions = getAgentDeckQuestionsApi(plugin);
-  if (getQuestions) {
-    try {
-      const qLimit = Math.min(800, Math.max(250, Math.max(1, Number(days) || 1) * 160));
-      const qList = await getQuestions({ days, includeBtw: true, limit: qLimit });
-      if (Array.isArray(qList)) {
-        usedAgentDeck = true;
-        for (const r of qList) pushTranscriptQuestion(rawItems, r, endDate);
-      }
-    } catch {
-      usedAgentDeck = false;
-    }
-  }
-  const memDirs = dreamFolders(plugin);
-  let usedBtwFeed = false;
-  if (!usedAgentDeck) {
-    for (const dir of memDirs) {
-      const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
-      if (!feedFile) continue;
-      const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
-      if (feedRows.length) usedBtwFeed = true;
-      for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate);
-    }
-  }
-  const isDreamFile = (fp) => memDirs.some((d) => fp.startsWith(d + "/"));
-  for (const f of files) {
-    if (inboxDir && f.path.startsWith(inboxDir + "/")) continue;
-    if (isDreamFile(f.path)) {
-      if (f.basename.startsWith("_") || f.basename === "索引" || f.basename === "log") continue;
-      const raw2 = await vault.cachedRead(f);
-      if (priv && priv.test(raw2)) continue;
-      const cand = parseDreamMemoryCandidate(f.path, raw2, { memoryStart, endDate });
-      if (cand) rawItems.push(cand);
-      continue;
-    }
-    if (isEx(f.path)) continue;
-    const jd = plugin.poolService.journalDate(f);
-    if (!jd) continue;
-    const fIso = jd.format("YYYY-MM-DD");
-    if (fIso < startDate || fIso > maxJournalDate) continue;
-    const raw = await vault.cachedRead(f);
-    if (priv && priv.test(raw)) continue;
-    rawItems.push(...extractJournalCandidates(f.path, raw, fIso, { startDate, endDate, includeAiRounds: !usedAgentDeck }));
-  }
-  const existingCards = allCards(await plugin.poolService.walk());
-  const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, existingCards, maxCandidates, dreamQuota });
-  const btwCount = ranked.candidates.filter((c) => c.isBtw).length;
-  return {
-    startDate,
-    endDate,
-    days,
-    usedAgentDeck,
-    usedBtwFeed,
-    stats: { ...ranked.stats, btwCount },
-    candidates: ranked.candidates
-  };
-}
-async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = {}) {
-  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  if (!inboxDir) return { ok: false, reason: "noTarget", targetPath: "" };
-  const clean = String(blockText || "").trim();
-  if (!clean) return { ok: false, reason: "changed" };
-  const targetPath = `${inboxDir}/${dateIso}.md`;
-  const vault = plugin.app.vault;
-  const existing = vault.getAbstractFileByPath(targetPath);
-  let cur = "";
-  if (existing) {
-    cur = await vault.cachedRead(existing);
-    if (key && cur.includes(`key=${key}`)) return { ok: false, reason: "harvestDupKey", path: targetPath };
-    if (cur.includes(clean)) return { ok: false, reason: "dupTarget", targetPath };
-  }
-  const line = existing && cur.trim() ? `
-${clean}` : clean;
-  const res = await appendLine(vault, targetPath, "", line, "");
-  plugin.poolService.cache = null;
+async function logHelpedCard(plugin, item, todayIso = "") {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault || !item) return { ok: false, reason: "noTarget" };
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const { key, line } = entryLine(item, day);
+  const res = await appendLine(vault, `${inboxDir}/_helped.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
+  invalidateAlphaCache(vault);
+  const count = await readHelpedCount(plugin, item);
   return {
     ok: true,
-    path: targetPath,
+    key,
+    count,
     undo: async () => {
       const ok = await res.undo();
-      if (ok) plugin.poolService.cache = null;
+      if (ok) invalidateAlphaCache(vault);
       return ok;
     }
   };
 }
-async function saveTutorCandidate(plugin, cand, todayIso, reasonLabel = "") {
-  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  if (!inboxDir) return { ok: false, reason: "noTarget" };
-  const targetPath = `${inboxDir}/Tutor Queue.md`, vault = plugin.app.vault;
-  const line = buildTutorQueueLine(cand, { todayIso, reasonLabel });
-  const existing = vault.getAbstractFileByPath(targetPath);
-  if (existing) {
-    const cur = await vault.cachedRead(existing);
-    if (cand?.key && cur.includes(`key=${cand.key}`)) return { ok: false, reason: "harvestDupKey" };
-    if (cur.includes(line)) return { ok: false, reason: "dupTarget" };
-  }
-  const res = await appendLine(vault, targetPath, "", line, "");
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    undo: async () => {
-      const ok = await res.undo();
-      if (ok) plugin.poolService.cache = null;
-      return ok;
-    }
-  };
+async function logRetiredCard(plugin, item, { tag = "obsolete", todayIso = "" } = {}) {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault || !item) return { ok: true, key: "", undo: async () => true };
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const { key, line } = entryLine(item, day, tag);
+  const res = await appendLine(vault, `${inboxDir}/_retired.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
+  return { ok: true, key, undo: res.undo };
 }
-async function dismissCandidate(plugin, cand, todayIso) {
-  const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  if (!inboxDir || !cand?.key) return { ok: false, reason: "changed" };
-  const targetPath = `${inboxDir}/_dismissed.md`, vault = plugin.app.vault;
-  const existing = vault.getAbstractFileByPath(targetPath);
-  if (existing && parseDismissedKeys(await vault.cachedRead(existing)).has(cand.key)) {
-    return { ok: true, undo: async () => true };
-  }
-  const linkM = stripCognitiveMarks(cand.text || "").match(/\[\[([^\]|#\n]+)/);
-  const topic = linkM ? linkM[1].trim() : cand.projects?.[0] || "";
-  const line = `- ${todayIso} \`${cand.key}\`` + (topic ? ` [[${topic}]]` : "");
-  const res = await appendLine(vault, targetPath, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-  return { ok: true, undo: res.undo };
-}
-async function generateDraftWithLlm(plugin, cand, { langCode = "zh", coolIso = "", reasonLabel = "" } = {}) {
-  const prompt = buildDeltaCardPrompt(cand, { langCode, coolIso });
-  const sys = langCode === "zh" ? "你是严谨的间隔重复（SRS）制卡助手。只输出可直接写入 Obsidian 的纯 Markdown 列表卡片（1张），不要代码块，#ct/* 标签写在 #card 前，保留第一行末尾 cw 注释。" : "You are a precise SRS flashcard assistant. Output ONLY 1 plain Markdown list card for Obsidian (no code fences), keep #ct/* before #card, and preserve the trailing cw HTML comment on line 1.";
-  const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
-  return normalizeLlmDraft(reply, cand, { coolIso, reasonLabel });
+async function readWeeklyPromotedCount(plugin, todayIso = "") {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault) return 0;
+  const f = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
+  if (!f) return 0;
+  const end = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const start = shiftIsoDay(end, -6);
+  return countRecentEntries(await vault.cachedRead(f), start, end);
 }
 
 // src/ui-shared.js
@@ -6501,6 +7429,712 @@ function renderChipRow(parent, cls, chips, onSelect) {
   return row;
 }
 
+// src/inbox-tools.js
+function addToMergeBasket(view, it) {
+  if (!it) return;
+  const basket = view._mergeCards || (view._mergeCards = []);
+  const uid = `${it.file.path}#L${it.line}`;
+  if (basket.some((x) => `${x.file.path}#L${x.line}` === uid)) {
+    new import_obsidian11.Notice(t("mergeBasketDup"));
+    return;
+  }
+  if (basket.length >= MERGE_BASKET_MAX) {
+    new import_obsidian11.Notice(t("mergeBasketFull"));
+    return;
+  }
+  basket.push(it);
+  view._mergeMode = true;
+  new import_obsidian11.Notice(t("mergeAddedMsg"));
+}
+function renderInboxQuickAdd(view, sec, todayIso) {
+  const p = view.plugin, wrap = sec.createDiv({ cls: "cw-inbox-add" });
+  const row = wrap.createDiv({ cls: "cw-tutor-add" });
+  let beliefMode = !!view._inboxBeliefMode;
+  const singleInp = row.createEl("input", { attr: { type: "text", placeholder: t("inboxAddPlaceholder") } });
+  const pairBox = row.createDiv({ cls: "cw-belief-pair" });
+  const beforeInp = pairBox.createEl("input", { attr: { type: "text", placeholder: t("inboxBeliefBefore") } });
+  const afterInp = pairBox.createEl("input", { attr: { type: "text", placeholder: t("inboxBeliefAfter") } });
+  const modeBtn = row.createEl("button", { text: t("inboxBeliefToggle"), cls: "cw-btn-quiet" });
+  const addBtn = row.createEl("button", { text: t("tutorAddBtn"), cls: "mod-cta" });
+  const syncMode = () => {
+    modeBtn.toggleClass("is-active", beliefMode);
+    singleInp.setCssStyles({ display: beliefMode ? "none" : "" });
+    pairBox.setCssStyles({ display: beliefMode ? "" : "none" });
+  };
+  syncMode();
+  modeBtn.onclick = () => {
+    beliefMode = view._inboxBeliefMode = !beliefMode;
+    syncMode();
+    (beliefMode ? beforeInp : singleInp).focus();
+  };
+  const submit = async () => {
+    if (addBtn.disabled) return;
+    const today = todayIso || p.tracker.businessDay(), lc = lang(), reasonLabel = t("manualCapture");
+    let draft, key;
+    if (beliefMode) {
+      const b = beforeInp.value.trim(), a = afterInp.value.trim();
+      if (!b || !a) return;
+      key = deltaKey(`manual
+belief
+${b}
+${a}`);
+      draft = buildBeliefTemplate(b, a, { coolIso: today, key, reasonLabel, langCode: lc });
+    } else {
+      const raw = singleInp.value.trim();
+      if (!raw) return;
+      key = deltaKey(`manual
+${today}
+${raw}`);
+      const arrow = splitBeliefArrow(raw);
+      if (arrow) {
+        draft = buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, key, reasonLabel, langCode: lc });
+      } else {
+        const isCard = /(?:^|\s)#(?:card|flashcard|reversed)\b|==[^=\n]+==/i.test(raw);
+        const cls = classifyQuestion(raw, { mode: "journal", customRules: getCustomRuleSet(p.settings) });
+        draft = isCard ? normalizeLlmDraft(raw, { src: "", key, seen: 1 }, { coolIso: today, reasonLabel }) : buildTemplateDraft({ text: raw, src: "", key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+      }
+    }
+    addBtn.disabled = true;
+    try {
+      const res = await saveInboxDraft(p, draft, { dateIso: today, key });
+      if (!res.ok) {
+        new import_obsidian11.Notice(t(res.reason, { p: res.targetPath || "" }));
+        return;
+      }
+      beforeInp.value = "";
+      afterInp.value = "";
+      singleInp.value = "";
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      undoNotice(t("harvestSaved", { p: res.path }), async () => {
+        const ok = await res.undo();
+        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        view.render();
+        return ok;
+      });
+      view.render();
+    } finally {
+      if (addBtn.isConnected) addBtn.disabled = false;
+    }
+  };
+  addBtn.onclick = submit;
+  for (const el of [singleInp, beforeInp, afterInp]) {
+    el.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter" && !evt.isComposing) {
+        evt.preventDefault();
+        submit();
+      }
+    });
+  }
+}
+function renderInboxBudgetBar(view, sec, todayIso) {
+  const p = view.plugin, bar = sec.createDiv({ cls: "cw-budget-bar" });
+  const info = bar.createSpan({ cls: "cw-budget-info" });
+  const budget = Math.max(0, Number(p.settings.inboxWeeklyBudget) || 0);
+  if (budget > 0) {
+    readWeeklyPromotedCount(p, todayIso).then((cnt) => {
+      if (!info.isConnected) return;
+      info.empty();
+      const chip = info.createSpan({ cls: "cw-hint" + (cnt >= budget ? " is-over" : ""), text: t("budgetLabel", { n: cnt, max: budget }) });
+      if (cnt >= budget) chip.createSpan({ cls: "cw-budget-warn", text: " " + t("budgetFull") });
+    });
+  }
+  const right = bar.createSpan({ cls: "cw-budget-acts" });
+  const basketCount = view._mergeCards?.length || 0;
+  const mLabel = t(view._mergeMode ? "mergeCancelBtn" : "mergeToggleBtn") + (!view._mergeMode && basketCount ? ` (${basketCount})` : "");
+  right.createEl("button", { text: mLabel, cls: "cw-btn-quiet" + (view._mergeMode ? " is-active" : "") }).onclick = () => {
+    view._mergeMode = !view._mergeMode;
+    if (!view._mergeMode) {
+      view._mergeDraftIds?.clear();
+      view._mergePreview = "";
+    }
+    view.render();
+  };
+}
+function renderPasteExtractBox(view, box, todayIso) {
+  const p = view.plugin, wrap = box.createDiv({ cls: "cw-paste-box" });
+  const ta = wrap.createEl("textarea", { attr: { rows: 4, placeholder: t("pasteChatPh") } });
+  ta.value = view._pasteDraft || "";
+  ta.addEventListener("input", () => {
+    view._pasteDraft = ta.value;
+  });
+  const acts = wrap.createDiv({ cls: "cw-actions" });
+  const coolIso = shiftIsoDay(todayIso, 1), inboxFolder = trimSlashes(p.settings.inboxFolder || "") || "Card Inbox";
+  const lc = lang();
+  if (hasTutorCredentials(p.settings)) {
+    const aiBtn = acts.createEl("button", { text: t("pasteDeepAiBtn"), cls: "mod-cta" });
+    aiBtn.onclick = async () => {
+      const raw = ta.value.trim();
+      if (!raw) {
+        new import_obsidian11.Notice(t("pasteEmpty"));
+        return;
+      }
+      aiBtn.disabled = true;
+      aiBtn.setText(t("harvestAiBusy"));
+      try {
+        const cards = await extractDeepDeltaWithLlm(p, raw, { langCode: lc, coolIso });
+        if (!cards.length) {
+          new import_obsidian11.Notice(t("pasteNoHits"));
+          return;
+        }
+        view._pasteAiCards = cards;
+        view.render();
+      } catch (e) {
+        new import_obsidian11.Notice(t("tutorErr", { e: e?.message || e }));
+      } finally {
+        if (aiBtn.isConnected) {
+          aiBtn.disabled = false;
+          aiBtn.setText(t("pasteDeepAiBtn"));
+        }
+      }
+    };
+  }
+  const locBtn = acts.createEl("button", { text: t("pasteLocalBtn"), cls: hasTutorCredentials(p.settings) ? "" : "mod-cta" });
+  locBtn.onclick = async () => {
+    const raw = ta.value.trim();
+    if (!raw) {
+      new import_obsidian11.Notice(t("pasteEmpty"));
+      return;
+    }
+    const cands = extractPastedChatCandidates(raw, {
+      todayIso,
+      classifyFn: classifyQuestion,
+      deltaKeyFn: deltaKey,
+      redactFn: redactText,
+      customRules: getCustomRuleSet(p.settings)
+    });
+    if (!cands.length) {
+      new import_obsidian11.Notice(t("pasteNoHits"));
+      return;
+    }
+    const existingCards = allCards(await p.poolService.walk());
+    const ranked = rankAndDedupeCandidates(cands, { existingCards, maxCandidates: 20, dreamQuota: 0 });
+    const cur = view.harvestState?.candidates || [];
+    const seen = new Set(cur.map((c) => c.key));
+    const merged = [...ranked.candidates.filter((c) => !seen.has(c.key)), ...cur];
+    view.harvestState = { ...view.harvestState || { startDate: todayIso, endDate: todayIso, days: 1, usedAgentDeck: false, usedBtwFeed: false, stats: {} }, candidates: merged };
+    view.harvestOpen = true;
+    new import_obsidian11.Notice(t("pasteFound", { n: ranked.candidates.length }));
+    view.render();
+  };
+  acts.createEl("button", { text: t("pasteCopyPromptBtn"), cls: "cw-btn-quiet" }).onclick = () => {
+    const raw = ta.value.trim();
+    if (!raw) {
+      new import_obsidian11.Notice(t("pasteEmpty"));
+      return;
+    }
+    copyTutorPrompt(buildDeepDeltaPrompt(redactText(raw, 12e3), { langCode: lc, coolIso, inboxFolder }));
+  };
+  const aiCards = view._pasteAiCards || [];
+  if (!aiCards.length) return;
+  const out = wrap.createDiv({ cls: "cw-paste-ai-out" });
+  out.createDiv({ cls: "cw-hint", text: t("pasteAiSaved", { n: aiCards.length }) });
+  const tas = aiCards.map((md, idx) => {
+    const area = out.createEl("textarea", { attr: { rows: 3 } });
+    area.value = md;
+    area.addEventListener("input", () => {
+      aiCards[idx] = area.value;
+    });
+    return area;
+  });
+  const saveAll = out.createEl("button", { text: t("pasteSaveAll"), cls: "mod-cta" });
+  saveAll.onclick = async () => {
+    saveAll.disabled = true;
+    const undos = [];
+    let targetPath = "", lastErr = "", lastPath = "";
+    try {
+      for (const area of tas) {
+        const key = parseCwMeta(area.value).key || deltaKey(`paste-ai
+${area.value}`);
+        const res = await saveInboxDraft(p, area.value, { dateIso: todayIso, key });
+        if (res.ok) {
+          undos.push(res.undo);
+          targetPath = res.path;
+        } else if (res.reason) {
+          lastErr = res.reason;
+          lastPath = res.targetPath || "";
+        }
+      }
+      if (!undos.length) {
+        if (lastErr) new import_obsidian11.Notice(t(lastErr, { p: lastPath }));
+        return;
+      }
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", undos.length));
+      view._pasteAiCards = [];
+      undoNotice(t("harvestSaved", { p: targetPath }), async () => {
+        let ok = true;
+        for (const fn of [...undos].reverse()) if (!await fn()) ok = false;
+        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length));
+        view.render();
+        return ok;
+      });
+      view.render();
+    } finally {
+      if (saveAll.isConnected) saveAll.disabled = false;
+    }
+  };
+}
+function renderMergePanel(view, sec, drafts, todayIso) {
+  const basket = view._mergeCards || (view._mergeCards = []), ids = view._mergeDraftIds || (view._mergeDraftIds = /* @__PURE__ */ new Set());
+  if (!view._mergeMode && !basket.length && !ids.size) return;
+  const selDrafts = (drafts || []).filter((d) => ids.has(`${d.file.path}#L${d.line}`));
+  const selBlocks = [...selDrafts.map((d) => d.text), ...basket.map((c) => c.text)];
+  const box = sec.createDiv({ cls: "cw-card cw-merge-panel" });
+  const head = box.createDiv({ cls: "cw-draft-bar" });
+  head.createSpan({ cls: "cw-hint", text: basket.length ? t("mergeBasketLabel", { n: basket.length }) : t("mergeToggleBtn") });
+  if (basket.length) {
+    head.createEl("button", { text: t("mergeClearBasket"), cls: "cw-btn-quiet" }).onclick = () => {
+      view._mergeCards = [];
+      view.render();
+    };
+  }
+  if (selBlocks.length < 2) {
+    box.createDiv({ cls: "cw-hint", text: t("mergeNeedTwo") });
+    return;
+  }
+  const p = view.plugin, coolIso = shiftIsoDay(todayIso, 1), lc = lang();
+  const ta = box.createEl("textarea", { attr: { rows: 4 } });
+  ta.value = view._mergePreview || buildConsolidateTemplate(selBlocks, { coolIso, langCode: lc });
+  ta.addEventListener("input", () => {
+    view._mergePreview = ta.value;
+  });
+  const genRow = box.createDiv({ cls: "cw-actions" });
+  if (hasTutorCredentials(p.settings)) {
+    const aiBtn = genRow.createEl("button", { text: t("mergeAiBtn"), cls: "mod-cta" });
+    aiBtn.onclick = async () => {
+      aiBtn.disabled = true;
+      aiBtn.setText(t("harvestAiBusy"));
+      try {
+        ta.value = view._mergePreview = await consolidateWithLlm(p, selBlocks, { langCode: lc, coolIso });
+      } catch (e) {
+        new import_obsidian11.Notice(t("tutorErr", { e: e?.message || e }));
+      } finally {
+        if (aiBtn.isConnected) {
+          aiBtn.disabled = false;
+          aiBtn.setText(t("mergeAiBtn"));
+        }
+      }
+    };
+  }
+  genRow.createEl("button", { text: t("mergeTplBtn"), cls: "cw-btn-quiet" }).onclick = () => {
+    ta.value = view._mergePreview = buildConsolidateTemplate(selBlocks, { coolIso, langCode: lc });
+  };
+  genRow.createEl("button", { text: t("mergeCopyBtn"), cls: "cw-btn-quiet" }).onclick = () => copyTutorPrompt(buildConsolidatePrompt(selBlocks, { langCode: lc, coolIso }));
+  const optsRow = box.createDiv({ cls: "cw-merge-opts" });
+  let clearSrc = true, retireCards = false;
+  if (selDrafts.length) {
+    const lbl = optsRow.createEl("label");
+    const chk = lbl.createEl("input", { attr: { type: "checkbox" } });
+    chk.checked = true;
+    chk.onchange = () => {
+      clearSrc = chk.checked;
+    };
+    lbl.appendText(" " + t("mergeClearSrc"));
+  }
+  if (basket.length) {
+    const lbl = optsRow.createEl("label");
+    const chk = lbl.createEl("input", { attr: { type: "checkbox" } });
+    chk.onchange = () => {
+      retireCards = chk.checked;
+    };
+    lbl.appendText(" " + t("mergeRetireCards"));
+  }
+  const commitRow = box.createDiv({ cls: "cw-actions" });
+  const saveBtn = commitRow.createEl("button", { text: t("harvestSave") });
+  const promBtn = commitRow.createEl("button", { text: t("harvestPromoteNow"), cls: "mod-cta" });
+  const runCommit = async (direct) => {
+    if (saveBtn.disabled || promBtn.disabled) return;
+    saveBtn.disabled = true;
+    promBtn.disabled = true;
+    try {
+      const undos = [], key = parseCwMeta(ta.value).key || deltaKey(`merge
+${ta.value}`);
+      const res = direct ? await promoteBlockDirect(p, ta.value, { key, todayIso }) : await saveInboxDraft(p, ta.value, { dateIso: todayIso, key });
+      if (!res.ok) {
+        new import_obsidian11.Notice(t(res.reason, { p: res.targetPath || "" }));
+        return;
+      }
+      undos.push(res.undo);
+      if (clearSrc && selDrafts.length) {
+        const dr = await dismissMany(p, selDrafts, todayIso);
+        if (dr.ok && dr.undo) undos.push(dr.undo);
+      }
+      if (retireCards && basket.length) {
+        const sorted = [...basket].sort((a, b) => a.file.path.localeCompare(b.file.path) || b.line - a.line);
+        for (const c of sorted) {
+          const ur = await p.poolService.uncard(c);
+          if (ur.ok) {
+            undos.push(ur.undo);
+            const rr = await logRetiredCard(p, c, { tag: "merged", todayIso });
+            if (rr.undo) undos.push(rr.undo);
+          }
+        }
+      }
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      view._mergeCards = [];
+      view._mergeDraftIds?.clear();
+      view._mergePreview = "";
+      view._mergeMode = false;
+      undoNotice(t("mergeDoneMsg"), async () => {
+        let ok = true;
+        for (const fn of [...undos].reverse()) if (!await fn()) ok = false;
+        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        view.render();
+        return ok;
+      });
+      view.render();
+    } finally {
+      if (saveBtn.isConnected) saveBtn.disabled = false;
+      if (promBtn.isConnected) promBtn.disabled = false;
+    }
+  };
+  saveBtn.onclick = () => runCommit(false);
+  promBtn.onclick = () => runCommit(true);
+}
+
+// src/tutor-chat.js
+var import_obsidian12 = require("obsidian");
+function tutorEngineLabel(v) {
+  const k = normalizeTutorEngine(v);
+  if (k === "agent-deck") return t("tutorEngDeck");
+  if (k === "builtin") return t("tutorEngBuiltin");
+  return t("tutorEngAuto");
+}
+function tutorProviderLabel(v) {
+  const k = normalizeTutorProvider(v);
+  if (k === "anthropic") return t("sTutorProvAnthropic");
+  if (k === "gemini") return t("sTutorProvGemini");
+  return t("sTutorProvOpenai");
+}
+function tutorReason(st, lt) {
+  const lapses = Number(st.card?.lapses) || 0;
+  if (!st.revealed) return t("tutorBeforeReveal");
+  if (lt > 0 && lapses >= lt) return t("leechMsg", { n: lapses });
+  return t("tutorAfterReveal");
+}
+async function openCardTutor(view, cardEl, st, btn, { scenarioCheck = false } = {}) {
+  const p = view.plugin;
+  const hasDeck = !!getTutorDelegator(p);
+  const engine = scenarioCheck && hasTutorCredentials(p.settings) ? "builtin" : resolveTutorEngine(p.settings.tutorEngine, hasDeck);
+  const lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
+  const reason = scenarioCheck ? t("tutorScenarioReason") : tutorReason(st, lt);
+  if (engine === "agent-deck") {
+    if (btn) btn.disabled = true;
+    try {
+      if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+        tryResolveLeech(view, cardEl, st, btn?.getBoundingClientRect?.());
+      }
+    } finally {
+      if (btn?.isConnected) btn.disabled = false;
+    }
+    return;
+  }
+  const wasScenario = !!st.scenarioCheck;
+  if (scenarioCheck) st.scenarioCheck = true;
+  toggleInlineTutor(view, cardEl, st, reason, scenarioCheck ? t("scenarioKickoff") : "", { autoSendIfOpen: scenarioCheck && !wasScenario });
+}
+function extractCardFromReply(md) {
+  for (const seg of splitFenceSegments(md)) {
+    if (seg.fenced) continue;
+    for (let i = 0; i < seg.lines.length; i++) {
+      const l = seg.lines[i];
+      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(l) && (/#(?:card|flashcard|reversed)\b/i.test(l) || /==[^=\n]+==/.test(l))) {
+        const base = l.match(/^\s*/)[0].length, out = [l.trimStart()];
+        for (let j = i + 1; j < seg.lines.length; j++) {
+          const nl = seg.lines[j];
+          if (!nl.trim() || nl.match(/^\s*/)[0].length <= base) break;
+          out.push(nl.slice(base));
+        }
+        return out.join("\n");
+      }
+    }
+  }
+  return "";
+}
+function openTutorQueueChat(view, rowEl, item) {
+  const st = rowEl._tutorSt || (rowEl._tutorSt = {
+    it: { file: item.file, line: item.line, text: item.summary, kind: "card", type: t("tutorLabel"), ctx: [] },
+    revealed: true,
+    isTutorQueue: true,
+    card: null,
+    metaSrc: item.meta?.src || `${item.file.path}#L${item.line + 1}`,
+    metaKey: item.meta?.key || ""
+  });
+  toggleInlineTutor(view, rowEl, st, item.meta?.reason || t("tutorLabel"));
+}
+function openWildLapseTutor(view, rowEl, cand, matchedItem) {
+  if (!matchedItem) new import_obsidian12.Notice(t("lapseCardMissing"));
+  const it = matchedItem || { file: { path: cand.src || "Card Inbox" }, line: 0, text: cand.existingCardText || cand.text, kind: "card", type: t("tutorLabel"), ctx: [] };
+  const st = rowEl._lapseTutorSt || (rowEl._lapseTutorSt = {
+    it,
+    revealed: true,
+    isTutorQueue: !matchedItem,
+    card: null,
+    lapseContext: cand.text,
+    metaSrc: cand.existingCardRef || cand.src || "",
+    metaKey: cand.key || "",
+    onReplace: matchedItem ? (nextText) => {
+      matchedItem.text = nextText;
+      matchedItem.end = matchedItem.line + nextText.split("\n").length - 1;
+      cand.existingCardText = nextText;
+    } : null
+  });
+  toggleInlineTutor(view, rowEl, st, t("wildLapseReason"), t("wildLapseKickoff"), { autoSendIfOpen: false });
+}
+function buildSystem(view, st) {
+  const p = view.plugin, it = st.it;
+  const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
+  const baseLoc = st.metaSrc || `${it.file.path}#L${it.line + 1}`;
+  const pathLoc = baseLoc + (ctx ? ` (${ctx})` : "");
+  return buildTutorSystemPrompt({
+    langCode: lang(),
+    revealed: !!st.revealed,
+    isTutorQueue: !!st.isTutorQueue,
+    cardMdText: cardMd(it.text),
+    pathLoc,
+    typeLabel: it.type || (it.kind === "card" ? t("kCard") : t("kCloze")),
+    lapses: Number(st.card?.lapses) || 0,
+    leechThreshold: Math.max(0, Number(p.settings.leechThreshold) || 0),
+    interval: st.card?.interval ?? null,
+    queue: st.card?.queue ?? 2,
+    scenarioCheck: !!st.scenarioCheck,
+    lapseContext: st.lapseContext || ""
+  });
+}
+function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { autoSendIfOpen = false } = {}) {
+  const p = view.plugin;
+  if (st.tutorEl?.isConnected) {
+    if (autoSendIfOpen && promptOverride && hasTutorCredentials(p.settings) && !st.tutorSession?.busy && st.tutorSession?.messages?.length > 0) {
+      st.tutorEl.removeClass("is-hidden");
+      st.tutorSend?.(promptOverride);
+      return;
+    }
+    const hide = !st.tutorEl.hasClass("is-hidden");
+    st.tutorEl.toggleClass("is-hidden", hide);
+    if (!hide) st.tutorEl.querySelector("textarea")?.focus();
+    return;
+  }
+  const hasDeck = !!getTutorDelegator(p);
+  const sess = st.tutorSession || (st.tutorSession = { messages: [], busy: false, error: "" });
+  const drawer = cardEl.createDiv({ cls: "cw-tutor-drawer" });
+  st.tutorEl = drawer;
+  drawer.addEventListener("click", (evt) => evt.stopPropagation());
+  drawer.addEventListener("mousedown", (evt) => evt.stopPropagation());
+  drawer.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape") {
+      evt.preventDefault();
+      evt.stopPropagation();
+      drawer.addClass("is-hidden");
+    }
+  });
+  const head = drawer.createDiv({ cls: "cw-tutor-head" });
+  head.createSpan({ cls: "cw-tutor-title", text: "Socratic Tutor" });
+  const hbtns = head.createSpan({ cls: "cw-tutor-head-btns" });
+  const contentBox = drawer.createDiv({ cls: "cw-tutor-body" });
+  const renderBody = () => {
+    contentBox.empty();
+    hbtns.empty();
+    const ready = hasTutorCredentials(p.settings);
+    if (ready) {
+      const jt = hbtns.createEl("button", { text: t("tutorJustTell"), cls: "cw-btn-quiet" });
+      jt.onclick = () => sendMessage(t("tutorJustTellPrompt"));
+    }
+    if (hasDeck) {
+      const dk = hbtns.createEl("button", { text: t("tutorToDeck"), cls: "cw-btn-quiet" });
+      dk.onclick = async () => {
+        if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+          tryResolveLeech(view, cardEl, st, dk.getBoundingClientRect());
+        }
+      };
+    }
+    const cp = hbtns.createEl("button", { text: t("tutorCopyShort"), cls: "cw-btn-quiet" });
+    cp.onclick = async () => {
+      if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
+        tryResolveLeech(view, cardEl, st, cp.getBoundingClientRect());
+      }
+    };
+    if (ready) {
+      const rs = hbtns.createEl("button", { text: "↻", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorResetTip") } });
+      rs.onclick = () => {
+        if (!sess.busy) {
+          sess.messages = [];
+          sess.error = "";
+          renderBody();
+          startIfEmpty();
+        }
+      };
+    }
+    const cl = hbtns.createEl("button", { text: "×", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorCloseTip") } });
+    cl.onclick = () => {
+      drawer.addClass("is-hidden");
+      if (st.answered && st.deferredDone) {
+        st.deferredDone = false;
+        st.done?.();
+      }
+    };
+    if (!ready) {
+      const box = contentBox.createDiv({ cls: "cw-tutor-setup" });
+      box.createDiv({ cls: "cw-hint", text: t("tutorNoKey") });
+      const acts = box.createDiv({ cls: "cw-actions" });
+      acts.createEl("button", { text: t("tutorOpenSettings"), cls: "mod-cta" }).onclick = () => {
+        view.app.setting?.open?.();
+        view.app.setting?.openTabById?.(p.manifest.id);
+      };
+      const cb = acts.createEl("button", { text: t("copyTutor") });
+      cb.onclick = async () => {
+        if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
+          tryResolveLeech(view, cardEl, st, cb.getBoundingClientRect());
+        }
+      };
+      if (hasDeck) {
+        const db = acts.createEl("button", { text: t("dispatchTutor") });
+        db.onclick = async () => {
+          if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
+            tryResolveLeech(view, cardEl, st, db.getBoundingClientRect());
+          }
+        };
+      }
+      return;
+    }
+    const msgsEl = contentBox.createDiv({ cls: "cw-tutor-msgs" });
+    const hasInbox = !!trimSlashes(p.settings.inboxFolder || "");
+    for (const m of sess.messages) {
+      if (m.hidden) continue;
+      const bubble = msgsEl.createDiv({ cls: `cw-tutor-msg cw-md markdown-rendered is-${m.role}` });
+      if (m.role === "assistant") {
+        bindInternalLinks(view.app, bubble, st.it.file.path);
+        import_obsidian12.MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
+        if (hasInbox || !st.isTutorQueue) {
+          const saveBtn = bubble.createEl("button", { text: t("tutorSaveDraft"), cls: "cw-btn-quiet cw-tutor-save-btn" });
+          saveBtn.onclick = () => {
+            const old = bubble.querySelector(".cw-tutor-save");
+            if (old) {
+              old.remove();
+              return;
+            }
+            const box = bubble.createDiv({ cls: "cw-tutor-save" });
+            const ta2 = box.createEl("textarea", { attr: { rows: 3 } });
+            const today = p.tracker.businessDay();
+            const src = st.metaSrc || `${st.it.file.path}#L${st.it.line + 1}`;
+            const cleanStem = stripBlockId(stripCognitiveMarks(cardText(st.it.text.split("\n")[0] || "")).replace(LIST_PREFIX_RE, "")).trim();
+            const snippet = m.content.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 140);
+            const baseMd = extractCardFromReply(m.content) || `- ${cleanStem} #ct/correction #card
+  - ${snippet}`;
+            ta2.value = normalizeLlmDraft(baseMd, { src, key: st.metaKey || "" }, { coolIso: today, reasonLabel: "Tutor" });
+            const sActs = box.createDiv({ cls: "cw-actions" });
+            const setBusy = (busy) => sActs.querySelectorAll("button").forEach((b) => {
+              if (b.isConnected) b.disabled = busy;
+            });
+            if (hasInbox) {
+              const commitBtn = sActs.createEl("button", { text: t("harvestSave"), cls: st.isTutorQueue ? "mod-cta" : "" });
+              commitBtn.onclick = async () => {
+                setBusy(true);
+                try {
+                  const res = await saveInboxDraft(p, ta2.value, { dateIso: today });
+                  if (!res.ok) {
+                    new import_obsidian12.Notice(t(res.reason, { p: res.targetPath || "" }));
+                    return;
+                  }
+                  box.remove();
+                  undoNotice(t("harvestSaved", { p: res.path }), res.undo);
+                } finally {
+                  setBusy(false);
+                }
+              };
+            }
+            if (!st.isTutorQueue) {
+              const repBtn = sActs.createEl("button", { text: t("replaceCardBtn"), cls: "mod-cta" });
+              repBtn.onclick = async () => {
+                setBusy(true);
+                try {
+                  const prevText = st.it.text;
+                  const res = await replaceCardBlock(p, st.it, ta2.value);
+                  if (!res.ok) {
+                    new import_obsidian12.Notice(t(res.reason, { p: res.targetPath || "" }));
+                    return;
+                  }
+                  st.onReplace?.(res.text);
+                  box.remove();
+                  undoNotice(t("cardReplaced"), async () => {
+                    const ok = await res.undo();
+                    if (ok) st.onReplace?.(prevText);
+                    return ok;
+                  });
+                } finally {
+                  setBusy(false);
+                }
+              };
+            }
+          };
+        }
+      } else {
+        bubble.setText(m.content);
+      }
+    }
+    if (sess.busy) msgsEl.createDiv({ cls: "cw-tutor-msg is-status", text: t("tutorThinking") });
+    if (sess.error) {
+      const errEl = msgsEl.createDiv({ cls: "cw-tutor-msg is-err" });
+      errEl.createSpan({ text: t("tutorErr", { e: sess.error }) });
+      errEl.createEl("button", { text: t("retry") }).onclick = () => retryLast();
+    }
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+    const form = contentBox.createDiv({ cls: "cw-tutor-form" });
+    const ta = form.createEl("textarea", { attr: { rows: 2, placeholder: t("tutorPlaceholder") } });
+    ta.disabled = sess.busy;
+    const sendBtn = form.createEl("button", { text: t("tutorSend"), cls: "mod-cta" });
+    sendBtn.disabled = sess.busy;
+    const submit = () => {
+      const text = ta.value.trim();
+      if (!text || sess.busy) return;
+      ta.value = "";
+      sendMessage(text);
+    };
+    ta.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter" && !evt.shiftKey && !evt.isComposing) {
+        evt.preventDefault();
+        submit();
+      }
+    });
+    sendBtn.onclick = submit;
+    if (!sess.busy && sess.messages.some((m) => !m.hidden)) ta.focus();
+  };
+  const runTurn = async () => {
+    if (sess.busy) return;
+    sess.busy = true;
+    sess.error = "";
+    renderBody();
+    try {
+      const apiMsgs = sess.messages.map((m) => ({ role: m.role, content: m.content }));
+      const reply = await callTutorLlm(p.settings, buildSystem(view, st), apiMsgs);
+      sess.messages.push({ role: "assistant", content: reply });
+      tryResolveLeech(view, cardEl, st, drawer.getBoundingClientRect());
+    } catch (e) {
+      sess.error = e?.message || String(e);
+      new import_obsidian12.Notice(t("tutorErr", { e: sess.error }));
+    } finally {
+      sess.busy = false;
+      if (drawer.isConnected) renderBody();
+    }
+  };
+  const sendMessage = (text) => {
+    if (sess.busy) return;
+    sess.messages.push({ role: "user", content: text });
+    runTurn();
+  };
+  st.tutorSend = sendMessage;
+  const retryLast = () => {
+    if (sess.busy) return;
+    if (!sess.messages.length) sess.messages.push({ role: "user", content: promptOverride || t("tutorKickoff"), hidden: true });
+    runTurn();
+  };
+  const startIfEmpty = () => {
+    if (!hasTutorCredentials(p.settings) || sess.messages.length || sess.busy) return;
+    sess.messages.push({ role: "user", content: promptOverride || t("tutorKickoff"), hidden: true });
+    runTurn();
+  };
+  renderBody();
+  startIfEmpty();
+}
+
 // src/harvest-view.js
 var REASON_KEY = {
   btw: "reasonBtw",
@@ -6508,6 +8142,9 @@ var REASON_KEY = {
   confuse: "reasonConfuse",
   contrast: "reasonContrast",
   hypothesis: "reasonHypothesis",
+  belief: "reasonBelief",
+  taste: "reasonTaste",
+  custom: "reasonCustom",
   digest: "reasonDigest",
   termFix: "reasonTermFix",
   verify: "reasonVerify",
@@ -6528,7 +8165,7 @@ function renderInboxSetupCard(view, sec) {
     view.showInboxSetup = false;
     p.local.walkMode = "inbox";
     p.saveLocal();
-    new import_obsidian11.Notice(t("inboxSetupDone"));
+    new import_obsidian13.Notice(t("inboxSetupDone"));
     await runHarvestNow(view, view.harvestDays || 1);
   };
 }
@@ -6543,7 +8180,7 @@ async function runHarvestNow(view, days = view.harvestDays || 1) {
     if (seq !== view._harvestSeq) return;
     view.harvestState = res;
   } catch (e) {
-    if (seq === view._harvestSeq) new import_obsidian11.Notice(t("notRecorded", { e: e?.message || e }));
+    if (seq === view._harvestSeq) new import_obsidian13.Notice(t("notRecorded", { e: e?.message || e }));
   } finally {
     if (seq === view._harvestSeq) {
       view.harvestBusy = false;
@@ -6598,7 +8235,7 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
       return;
     }
     pendingResetStyle = nextStyle;
-    new import_obsidian11.Notice(t("harvestConfirmReset"));
+    new import_obsidian13.Notice(t("harvestConfirmReset"));
   };
   const refreshControls = () => {
     top.empty();
@@ -6626,7 +8263,7 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
         ta.value = await generateDraftWithLlm(p, cand, { langCode: lang(), coolIso, reasonLabel });
         pendingResetStyle = "";
       } catch (e) {
-        new import_obsidian11.Notice(t("tutorErr", { e: e?.message || e }));
+        new import_obsidian13.Notice(t("tutorErr", { e: e?.message || e }));
       } finally {
         if (aiBtn.isConnected) {
           aiBtn.disabled = false;
@@ -6636,17 +8273,22 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
     };
   }
   const saveBtn = acts.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
-  saveBtn.onclick = async () => {
-    saveBtn.disabled = true;
+  const promBtn = acts.createEl("button", { text: t("harvestPromoteNow") });
+  const setBusy = (busy) => {
+    if (saveBtn.isConnected) saveBtn.disabled = busy;
+    if (promBtn.isConnected) promBtn.disabled = busy;
+  };
+  const commit = async (fn, fmtMsg) => {
+    setBusy(true);
     try {
-      const res = await saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key });
+      const res = await fn();
       if (!res.ok) {
-        new import_obsidian11.Notice(t(res.reason, { p: res.targetPath || "" }));
+        new import_obsidian13.Notice(t(res.reason, { p: res.targetPath || "" }));
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
       onSaved();
-      undoNotice(t("harvestSaved", { p: res.path }), async () => {
+      undoNotice(fmtMsg(res), async () => {
         const ok = await res.undo();
         if (ok) {
           p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
@@ -6659,9 +8301,11 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
       });
       view.render();
     } finally {
-      if (saveBtn.isConnected) saveBtn.disabled = false;
+      setBusy(false);
     }
   };
+  saveBtn.onclick = () => commit(() => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+  promBtn.onclick = () => commit(() => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
 }
 function renderCandidateRow(view, wrap, cand, todayIso) {
   const p = view.plugin, row = wrap.createDiv({ cls: "cw-harvest-item" + (cand.isBtw ? " is-btw" : "") });
@@ -6673,7 +8317,7 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
   meta.createSpan({ cls: "cw-meta-sep", text: [srcName, ...reasonParts].filter(Boolean).join(" · ") });
   if (cand.hasCard && cand.existingCardRef) {
     const refBtn = meta.createEl("button", {
-      cls: "cw-src-link is-dup",
+      cls: "cw-src-link is-dup is-lapse",
       text: t("harvestHasCard", { r: formatSrcLabel(cand.existingCardRef) }),
       attr: { "aria-label": cand.existingCardRef, title: cand.existingCardRef }
     });
@@ -6716,7 +8360,31 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     view.harvestState.candidates.splice(Math.max(0, idx), 0, cand);
   };
   const acts = row.createDiv({ cls: "cw-actions" });
-  acts.createEl("button", { text: t("harvestDraft"), cls: "mod-cta" }).onclick = () => {
+  const findHit = async () => allCards(await p.poolService.walk()).find((x) => `${x.file.path}#L${x.line + 1}` === cand.existingCardRef) || null;
+  if (cand.hasCard && cand.existingCardRef) {
+    acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta" }).onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
+    if (p.scheduler.isLocal()) {
+      const nb = acts.createEl("button", { text: t("nudgeDueBtn") });
+      nb.onclick = async () => {
+        const hit = await findHit();
+        if (!hit) {
+          new import_obsidian13.Notice(t("lapseCardMissing"));
+          return;
+        }
+        const res = await p.scheduler.nudgeNoteDue(hit);
+        if (!res.ok) {
+          new import_obsidian13.Notice(t("nudgeAlreadyDue"));
+          return;
+        }
+        undoNotice(t("nudgedDueMsg"), async () => {
+          const ok = await res.undo();
+          view.render();
+          return ok;
+        });
+      };
+    }
+  }
+  acts.createEl("button", { text: t("harvestDraft"), cls: cand.hasCard ? "" : "mod-cta" }).onclick = () => {
     if (row.querySelector(".cw-draft-ed")) {
       row.querySelector(".cw-draft-ed").remove();
       return;
@@ -6727,10 +8395,12 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
   tutorBtn.onclick = async () => {
     tutorBtn.disabled = true;
     try {
-      const reasonLabel = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
-      const res = await saveTutorCandidate(p, cand, todayIso, reasonLabel);
+      const base = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
+      const reasonLabel = cand.hasCard ? [t("wildLapseReason"), base].filter(Boolean).join(" · ") : base;
+      const cSend = cand.hasCard && cand.existingCardRef ? { ...cand, src: cand.existingCardRef } : cand;
+      const res = await saveTutorCandidate(p, cSend, todayIso, reasonLabel);
       if (!res.ok) {
-        new import_obsidian11.Notice(t(res.reason));
+        new import_obsidian13.Notice(t(res.reason));
         return;
       }
       const idx = dropCand();
@@ -6755,7 +8425,7 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     try {
       const res = await dismissCandidate(p, cand, todayIso);
       if (!res.ok) {
-        new import_obsidian11.Notice(t(res.reason));
+        new import_obsidian13.Notice(t(res.reason));
         return;
       }
       const idx = dropCand();
@@ -6813,6 +8483,11 @@ function renderHarvestPanel(view, sec, todayIso) {
   const scanBtn = bar.createEl("button", { text: view.harvestBusy ? t("harvestScanning") : t("harvestScan"), cls: "mod-cta" });
   scanBtn.disabled = !!view.harvestBusy;
   scanBtn.onclick = () => runHarvestNow(view, view.harvestDays || 1);
+  const pasteBtn = bar.createEl("button", { text: t("pasteChatBtn"), cls: "cw-btn-quiet" + (view._pasteOpen ? " is-active" : "") });
+  pasteBtn.onclick = () => {
+    view._pasteOpen = !view._pasteOpen;
+    view.render();
+  };
   const st = view.harvestState;
   if (st && st.candidates?.length) {
     const open = view.harvestOpen !== false;
@@ -6821,6 +8496,7 @@ function renderHarvestPanel(view, sec, todayIso) {
       view.render();
     };
   }
+  if (view._pasteOpen) renderPasteExtractBox(view, box, todayIso);
   if (!st) return;
   const cands = st.candidates || [];
   const srcLabel = st.usedAgentDeck ? t("harvestSrcDeck") : st.usedBtwFeed ? t("harvestSrcFeed") : t("harvestSrcLocal");
@@ -6845,10 +8521,10 @@ function renderHarvestPanel(view, sec, todayIso) {
         }
         const out = await delegate({ file: anchor.file, line: anchor.line, newSession: true, promptSuffix: batchPrompt, explicitVault: true });
         if (out === false) throw new Error("dispatch cancelled");
-        new import_obsidian11.Notice(t("tutorDispatched"));
+        new import_obsidian13.Notice(t("tutorDispatched"));
       } catch (e) {
         await copyTutorPrompt(batchPrompt);
-        new import_obsidian11.Notice(t("tutorDispatchFallback", { e: e?.message || e }));
+        new import_obsidian13.Notice(t("tutorDispatchFallback", { e: e?.message || e }));
       } finally {
         if (delBtn.isConnected) delBtn.disabled = false;
       }
@@ -6859,463 +8535,22 @@ function renderHarvestPanel(view, sec, todayIso) {
 }
 
 // src/triage-view.js
-var import_obsidian13 = require("obsidian");
-
-// src/inbox.js
-function insertIntoTarget(data, cleaned, beforeRe) {
-  const L = data.split("\n");
-  if (beforeRe) {
-    const idx = L.findIndex((l) => beforeRe.test(l));
-    if (idx >= 0) {
-      const ins = cleaned.split("\n");
-      if (idx > 0 && L[idx - 1].trim() !== "") ins.unshift("");
-      ins.push("");
-      L.splice(idx, 0, ...ins);
-      return L.join("\n");
-    }
-  }
-  const trimmed = data.replace(/\n+$/, "");
-  return trimmed ? `${trimmed}
-
-${cleaned}
-` : `${cleaned}
-`;
-}
-function serializeCwMeta(meta) {
-  const entries = Object.entries(meta || {}).filter(([, v]) => String(v || "").trim());
-  return entries.length ? " <!-- cw:" + entries.map(([k, v]) => `${k}=${String(v).replace(/;/g, "%3B")}`).join(";") + " -->" : "";
-}
-async function promoteDraft(plugin, draft) {
-  const vault = plugin.app.vault;
-  const targetPath = trimSlashes(plugin.settings.inboxPromoteTarget) || plugin.tracker.journalPath(Date.now());
-  const targetFile = vault.getAbstractFileByPath(targetPath);
-  if (!targetFile) return { ok: false, reason: "noTarget", targetPath };
-  const srcCur = await vault.cachedRead(draft.file);
-  if (removeExactBlockText(srcCur, draft.line, draft.text) == null) return { ok: false, reason: "changed" };
-  const cleaned = stripCwMeta(draft.text).trimEnd();
-  if ((await vault.cachedRead(targetFile)).includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
-  let beforeRe = null;
-  const rawAnchor = String(plugin.settings.inboxInsertBefore || "").trim();
-  if (rawAnchor) {
-    try {
-      beforeRe = new RegExp(rawAnchor);
-    } catch {
-    }
-  }
-  let beforeTarget = "", afterTarget = "";
-  await vault.process(targetFile, (data) => {
-    beforeTarget = data;
-    afterTarget = insertIntoTarget(data, cleaned, beforeRe);
-    return afterTarget;
-  });
-  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
-  if (!srcDel.ok) {
-    await restoreExact(vault, targetFile, afterTarget, beforeTarget);
-    return { ok: false, reason: "changed" };
-  }
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    targetPath,
-    undo: async () => {
-      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
-      if (!await restoreExact(vault, targetFile, afterTarget, beforeTarget)) {
-        await restoreExact(vault, draft.file, srcDel.before, srcDel.after);
-        return false;
-      }
-      plugin.poolService.cache = null;
-      return true;
-    }
-  };
-}
-async function dismissDraft(plugin, draft, todayIso) {
-  const vault = plugin.app.vault;
-  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
-  if (!srcDel.ok) return { ok: false, reason: "changed" };
-  let logUndo = null;
-  const key = draft.meta?.key, inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  if (key && inboxDir) {
-    const linkM = stripCognitiveMarks(draft.text).match(/\[\[([^\]|#\n]+)/);
-    const line = `- ${todayIso} \`${key}\`` + (linkM ? ` [[${linkM[1].trim()}]]` : "");
-    logUndo = (await appendLine(vault, `${inboxDir}/_dismissed.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n")).undo;
-  }
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    undo: async () => {
-      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
-      if (logUndo) await logUndo();
-      plugin.poolService.cache = null;
-      return true;
-    }
-  };
-}
-async function dismissMany(plugin, drafts, todayIso) {
-  const sorted = [...drafts].sort((a, b) => a.file.path.localeCompare(b.file.path) || b.line - a.line);
-  const undos = [];
-  for (const d of sorted) {
-    const res = await dismissDraft(plugin, d, todayIso);
-    if (res.ok && res.undo) undos.push(res.undo);
-  }
-  return {
-    ok: undos.length > 0,
-    count: undos.length,
-    undo: async () => {
-      let all = true;
-      for (const fn of [...undos].reverse()) if (!await fn()) all = false;
-      return all;
-    }
-  };
-}
-async function deferDraft(plugin, draft, todayIso) {
-  const base = draft.meta?.cool && draft.meta.cool > todayIso ? draft.meta.cool : todayIso;
-  const nextCool = shiftIsoDay(base, 1), lines = draft.text.split("\n");
-  const idx = Math.max(0, lines.findIndex((l) => /<!--\s*cw:/.test(l)));
-  lines[idx] = setCwCool(lines[idx], nextCool);
-  const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, lines.join("\n"));
-  if (!res.ok) return { ok: false, reason: "changed" };
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    cool: nextCool,
-    undo: async () => {
-      const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
-      if (ok) plugin.poolService.cache = null;
-      return ok;
-    }
-  };
-}
-async function moveDraftToTutor(plugin, draft) {
-  const vault = plugin.app.vault, inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
-  if (!inboxDir) return { ok: false, reason: "changed" };
-  if (removeExactBlockText(await vault.cachedRead(draft.file), draft.line, draft.text) == null) return { ok: false, reason: "changed" };
-  const firstRaw = draft.text.split("\n")[0] || "";
-  let summary = plain(firstRaw.replace(CARD_TAG_STRIP_RE, "")) || plain(draft.text);
-  if (summary.length > 120) summary = summary.slice(0, 119) + "…";
-  const meta = Object.keys(draft.meta || {}).length ? draft.meta : parseCwMeta(draft.text);
-  const tgt = await appendLine(vault, `${inboxDir}/Tutor Queue.md`, "", `- [ ] ${summary} #ct/tutor${serializeCwMeta(meta)}`);
-  const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
-  if (!srcDel.ok) {
-    await tgt.undo();
-    return { ok: false, reason: "changed" };
-  }
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    undo: async () => {
-      if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
-      await tgt.undo();
-      plugin.poolService.cache = null;
-      return true;
-    }
-  };
-}
-async function keepPlainDraft(plugin, draft) {
-  const next = stripCognitiveMarks(unCloze(draft.text.replace(CARD_TAG_STRIP_RE, "")));
-  const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, next);
-  if (!res.ok) return { ok: false, reason: "changed" };
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    undo: async () => {
-      const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
-      if (ok) plugin.poolService.cache = null;
-      return ok;
-    }
-  };
-}
-async function toggleTutorDone(plugin, item) {
-  const next = item.text.replace(/^(\s*-\s+\[)\s(\])/, "$1x$2");
-  if (next === item.text) return { ok: false, reason: "changed" };
-  const res = await swapExactBlock(plugin.app.vault, item.file, item.line, item.text, next);
-  if (!res.ok) return { ok: false, reason: "changed" };
-  plugin.poolService.cache = null;
-  return {
-    ok: true,
-    undo: async () => {
-      const ok = await restoreExact(plugin.app.vault, item.file, res.after, res.before);
-      if (ok) plugin.poolService.cache = null;
-      return ok;
-    }
-  };
-}
-
-// src/tutor-chat.js
-var import_obsidian12 = require("obsidian");
-function tutorEngineLabel(v) {
-  const k = normalizeTutorEngine(v);
-  if (k === "agent-deck") return t("tutorEngDeck");
-  if (k === "builtin") return t("tutorEngBuiltin");
-  return t("tutorEngAuto");
-}
-function tutorProviderLabel(v) {
-  const k = normalizeTutorProvider(v);
-  if (k === "anthropic") return t("sTutorProvAnthropic");
-  if (k === "gemini") return t("sTutorProvGemini");
-  return t("sTutorProvOpenai");
-}
-function tutorReason(st, lt) {
-  const lapses = Number(st.card?.lapses) || 0;
-  if (!st.revealed) return t("tutorBeforeReveal");
-  if (lt > 0 && lapses >= lt) return t("leechMsg", { n: lapses });
-  return t("tutorAfterReveal");
-}
-async function openCardTutor(view, cardEl, st, btn) {
+var import_obsidian14 = require("obsidian");
+async function queueWalkCard(view, it, reason) {
   const p = view.plugin;
-  const hasDeck = !!getTutorDelegator(p);
-  const engine = resolveTutorEngine(p.settings.tutorEngine, hasDeck);
-  const lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
-  const reason = tutorReason(st, lt);
-  if (engine === "agent-deck") {
-    if (btn) btn.disabled = true;
-    try {
-      if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
-        tryResolveLeech(view, cardEl, st, btn?.getBoundingClientRect?.());
-      }
-    } finally {
-      if (btn?.isConnected) btn.disabled = false;
-    }
-    return;
+  const res = await queueTutorItem(p, { text: it.text, src: `${it.file.path}#L${it.line + 1}`, reason, todayIso: p.tracker.businessDay() });
+  if (!res.ok) {
+    new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
+    return false;
   }
-  toggleInlineTutor(view, cardEl, st, reason);
-}
-function extractCardFromReply(md) {
-  for (const seg of splitFenceSegments(md)) {
-    if (seg.fenced) continue;
-    for (let i = 0; i < seg.lines.length; i++) {
-      const l = seg.lines[i];
-      if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(l) && (/#(?:card|flashcard|reversed)\b/i.test(l) || /==[^=\n]+==/.test(l))) {
-        const base = l.match(/^\s*/)[0].length, out = [l.trimStart()];
-        for (let j = i + 1; j < seg.lines.length; j++) {
-          const nl = seg.lines[j];
-          if (!nl.trim() || nl.match(/^\s*/)[0].length <= base) break;
-          out.push(nl.slice(base));
-        }
-        return out.join("\n");
-      }
-    }
-  }
-  return "";
-}
-function openTutorQueueChat(view, rowEl, item) {
-  const st = rowEl._tutorSt || (rowEl._tutorSt = {
-    it: { file: item.file, line: item.line, text: item.summary, kind: "card", type: t("tutorLabel"), ctx: [] },
-    revealed: true,
-    card: null,
-    metaSrc: item.meta?.src || `${item.file.path}#L${item.line + 1}`,
-    metaKey: item.meta?.key || ""
+  p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+  undoNotice(t("queuedTutorMsg"), async () => {
+    const ok = await res.undo();
+    if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+    return ok;
   });
-  toggleInlineTutor(view, rowEl, st, item.meta?.reason || t("tutorLabel"));
+  return true;
 }
-function buildSystem(view, st) {
-  const p = view.plugin, it = st.it;
-  const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
-  const pathLoc = `${it.file.path}#L${it.line + 1}` + (ctx ? ` (${ctx})` : "");
-  return buildTutorSystemPrompt({
-    langCode: lang(),
-    revealed: !!st.revealed,
-    cardMdText: cardMd(it.text),
-    pathLoc,
-    typeLabel: it.type || (it.kind === "card" ? t("kCard") : t("kCloze")),
-    lapses: Number(st.card?.lapses) || 0,
-    leechThreshold: Math.max(0, Number(p.settings.leechThreshold) || 0)
-  });
-}
-function toggleInlineTutor(view, cardEl, st, reason) {
-  if (st.tutorEl?.isConnected) {
-    const hide = !st.tutorEl.hasClass("is-hidden");
-    st.tutorEl.toggleClass("is-hidden", hide);
-    if (!hide) st.tutorEl.querySelector("textarea")?.focus();
-    return;
-  }
-  const p = view.plugin;
-  const hasDeck = !!getTutorDelegator(p);
-  const sess = st.tutorSession || (st.tutorSession = { messages: [], busy: false, error: "" });
-  const drawer = cardEl.createDiv({ cls: "cw-tutor-drawer" });
-  st.tutorEl = drawer;
-  drawer.addEventListener("click", (evt) => evt.stopPropagation());
-  drawer.addEventListener("mousedown", (evt) => evt.stopPropagation());
-  drawer.addEventListener("keydown", (evt) => {
-    if (evt.key === "Escape") {
-      evt.preventDefault();
-      evt.stopPropagation();
-      drawer.addClass("is-hidden");
-    }
-  });
-  const head = drawer.createDiv({ cls: "cw-tutor-head" });
-  head.createSpan({ cls: "cw-tutor-title", text: "Socratic Tutor" });
-  const hbtns = head.createSpan({ cls: "cw-tutor-head-btns" });
-  const contentBox = drawer.createDiv({ cls: "cw-tutor-body" });
-  const renderBody = () => {
-    contentBox.empty();
-    hbtns.empty();
-    const ready = hasTutorCredentials(p.settings);
-    if (ready) {
-      const jt = hbtns.createEl("button", { text: t("tutorJustTell"), cls: "cw-btn-quiet" });
-      jt.onclick = () => sendMessage(t("tutorJustTellPrompt"));
-    }
-    if (hasDeck) {
-      const dk = hbtns.createEl("button", { text: t("tutorToDeck"), cls: "cw-btn-quiet" });
-      dk.onclick = async () => {
-        if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
-          tryResolveLeech(view, cardEl, st, dk.getBoundingClientRect());
-        }
-      };
-    }
-    const cp = hbtns.createEl("button", { text: t("tutorCopyShort"), cls: "cw-btn-quiet" });
-    cp.onclick = async () => {
-      if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
-        tryResolveLeech(view, cardEl, st, cp.getBoundingClientRect());
-      }
-    };
-    if (ready) {
-      const rs = hbtns.createEl("button", { text: "↻", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorResetTip") } });
-      rs.onclick = () => {
-        if (!sess.busy) {
-          sess.messages = [];
-          sess.error = "";
-          renderBody();
-          startIfEmpty();
-        }
-      };
-    }
-    const cl = hbtns.createEl("button", { text: "×", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorCloseTip") } });
-    cl.onclick = () => drawer.addClass("is-hidden");
-    if (!ready) {
-      const box = contentBox.createDiv({ cls: "cw-tutor-setup" });
-      box.createDiv({ cls: "cw-hint", text: t("tutorNoKey") });
-      const acts = box.createDiv({ cls: "cw-actions" });
-      acts.createEl("button", { text: t("tutorOpenSettings"), cls: "mod-cta" }).onclick = () => {
-        view.app.setting?.open?.();
-        view.app.setting?.openTabById?.(p.manifest.id);
-      };
-      const cb = acts.createEl("button", { text: t("copyTutor") });
-      cb.onclick = async () => {
-        if (await copyTutorPrompt(buildCardTutorPrompt(st.it, reason))) {
-          tryResolveLeech(view, cardEl, st, cb.getBoundingClientRect());
-        }
-      };
-      if (hasDeck) {
-        const db = acts.createEl("button", { text: t("dispatchTutor") });
-        db.onclick = async () => {
-          if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, reason))) {
-            tryResolveLeech(view, cardEl, st, db.getBoundingClientRect());
-          }
-        };
-      }
-      return;
-    }
-    const msgsEl = contentBox.createDiv({ cls: "cw-tutor-msgs" });
-    const hasInbox = !!trimSlashes(p.settings.inboxFolder || "");
-    for (const m of sess.messages) {
-      if (m.hidden) continue;
-      const bubble = msgsEl.createDiv({ cls: `cw-tutor-msg cw-md markdown-rendered is-${m.role}` });
-      if (m.role === "assistant") {
-        bindInternalLinks(view.app, bubble, st.it.file.path);
-        import_obsidian12.MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
-        if (hasInbox) {
-          const saveBtn = bubble.createEl("button", { text: t("tutorSaveDraft"), cls: "cw-btn-quiet cw-tutor-save-btn" });
-          saveBtn.onclick = () => {
-            const old = bubble.querySelector(".cw-tutor-save");
-            if (old) {
-              old.remove();
-              return;
-            }
-            const box = bubble.createDiv({ cls: "cw-tutor-save" });
-            const ta2 = box.createEl("textarea", { attr: { rows: 3 } });
-            const today = p.tracker.businessDay();
-            const src = st.metaSrc || `${st.it.file.path}#L${st.it.line + 1}`;
-            const cleanStem = stripBlockId(stripCognitiveMarks(cardText(st.it.text.split("\n")[0] || "")).replace(LIST_PREFIX_RE, "")).trim();
-            const snippet = m.content.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 140);
-            const baseMd = extractCardFromReply(m.content) || `- ${cleanStem} #ct/correction #card
-  - ${snippet}`;
-            ta2.value = normalizeLlmDraft(baseMd, { src, key: st.metaKey || "" }, { coolIso: today, reasonLabel: "Tutor" });
-            const commitBtn = box.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
-            commitBtn.onclick = async () => {
-              commitBtn.disabled = true;
-              try {
-                const res = await saveInboxDraft(p, ta2.value, { dateIso: today });
-                if (!res.ok) {
-                  new import_obsidian12.Notice(t(res.reason, { p: res.targetPath || "" }));
-                  return;
-                }
-                box.remove();
-                undoNotice(t("harvestSaved", { p: res.path }), res.undo);
-              } finally {
-                if (commitBtn.isConnected) commitBtn.disabled = false;
-              }
-            };
-          };
-        }
-      } else {
-        bubble.setText(m.content);
-      }
-    }
-    if (sess.busy) msgsEl.createDiv({ cls: "cw-tutor-msg is-status", text: t("tutorThinking") });
-    if (sess.error) {
-      const errEl = msgsEl.createDiv({ cls: "cw-tutor-msg is-err" });
-      errEl.createSpan({ text: t("tutorErr", { e: sess.error }) });
-      errEl.createEl("button", { text: t("retry") }).onclick = () => retryLast();
-    }
-    msgsEl.scrollTop = msgsEl.scrollHeight;
-    const form = contentBox.createDiv({ cls: "cw-tutor-form" });
-    const ta = form.createEl("textarea", { attr: { rows: 2, placeholder: t("tutorPlaceholder") } });
-    ta.disabled = sess.busy;
-    const sendBtn = form.createEl("button", { text: t("tutorSend"), cls: "mod-cta" });
-    sendBtn.disabled = sess.busy;
-    const submit = () => {
-      const text = ta.value.trim();
-      if (!text || sess.busy) return;
-      ta.value = "";
-      sendMessage(text);
-    };
-    ta.addEventListener("keydown", (evt) => {
-      if (evt.key === "Enter" && !evt.shiftKey && !evt.isComposing) {
-        evt.preventDefault();
-        submit();
-      }
-    });
-    sendBtn.onclick = submit;
-    if (!sess.busy && sess.messages.some((m) => !m.hidden)) ta.focus();
-  };
-  const runTurn = async () => {
-    if (sess.busy) return;
-    sess.busy = true;
-    sess.error = "";
-    renderBody();
-    try {
-      const apiMsgs = sess.messages.map((m) => ({ role: m.role, content: m.content }));
-      const reply = await callTutorLlm(p.settings, buildSystem(view, st), apiMsgs);
-      sess.messages.push({ role: "assistant", content: reply });
-      tryResolveLeech(view, cardEl, st, drawer.getBoundingClientRect());
-    } catch (e) {
-      sess.error = e?.message || String(e);
-      new import_obsidian12.Notice(t("tutorErr", { e: sess.error }));
-    } finally {
-      sess.busy = false;
-      if (drawer.isConnected) renderBody();
-    }
-  };
-  const sendMessage = (text) => {
-    if (sess.busy) return;
-    sess.messages.push({ role: "user", content: text });
-    runTurn();
-  };
-  const retryLast = () => {
-    if (sess.busy) return;
-    if (!sess.messages.length) sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
-    runTurn();
-  };
-  const startIfEmpty = () => {
-    if (!hasTutorCredentials(p.settings) || sess.messages.length || sess.busy) return;
-    sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
-    runTurn();
-  };
-  renderBody();
-  startIfEmpty();
-}
-
-// src/triage-view.js
 function renderLeechBar(view, cardEl, st, onUncard) {
   cardEl.querySelector(".cw-leech")?.remove();
   const p = view.plugin, lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
@@ -7340,6 +8575,13 @@ function renderLeechBar(view, cardEl, st, onUncard) {
       }
     };
   }
+  if (trimSlashes(p.settings.inboxFolder || "")) {
+    btns.createEl("button", { text: t("queueTutorShort") }).onclick = async (evt) => {
+      evt.stopPropagation();
+      const r = evt.currentTarget.getBoundingClientRect();
+      if (await queueWalkCard(view, st.it, t("leechMsg", { n: lapses }))) tryResolveLeech(view, cardEl, st, r);
+    };
+  }
   if (p.scheduler.canSuspendCard && st.card?.cardId) {
     btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
       evt.stopPropagation();
@@ -7360,7 +8602,7 @@ function renderLeechBar(view, cardEl, st, onUncard) {
         });
         st.done?.();
       } catch (e) {
-        new import_obsidian13.Notice(t("notRecorded", { e: e.message || e }));
+        new import_obsidian14.Notice(t("notRecorded", { e: e.message || e }));
       }
     };
   }
@@ -7391,6 +8633,17 @@ var withBusy = (btn, fn) => async (evt) => {
 function renderInboxCard(view, box, d, todayIso, opts = {}) {
   const p = view.plugin, card = box.createDiv({ cls: "cw-card cw-triage-card" });
   const meta = card.createDiv({ cls: "cw-triage-meta" });
+  if (view._mergeMode) {
+    const ids = view._mergeDraftIds || (view._mergeDraftIds = /* @__PURE__ */ new Set()), uid = `${d.file.path}#L${d.line}`;
+    const chk = meta.createEl("input", { cls: "cw-merge-chk", attr: { type: "checkbox" } });
+    chk.checked = ids.has(uid);
+    chk.onclick = (e) => e.stopPropagation();
+    chk.onchange = () => {
+      if (chk.checked) ids.add(uid);
+      else ids.delete(uid);
+      view.render();
+    };
+  }
   meta.createSpan({ text: `${d.file.basename} · ${t("draftStats", { c: d.cardCount, b: d.blankCount })}` });
   if (BTW_REASON_RE.test(String(d.meta?.reason || ""))) meta.createSpan({ cls: "cw-btw-badge", text: "BTW" });
   if (opts.coolBadge) meta.createSpan({ cls: "cw-muted-tag", text: t("coolUntil", { d: opts.coolBadge }) });
@@ -7399,7 +8652,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   if (d.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: d.meta.reason });
   const body = card.createDiv({ cls: "cw-text cw-md markdown-rendered" });
   bindInternalLinks(view.app, body, d.file.path);
-  import_obsidian13.MarkdownRenderer.render(view.app, cardMd(d.text), body, d.file.path, view);
+  import_obsidian14.MarkdownRenderer.render(view.app, cardMd(d.text), body, d.file.path, view);
   renderSrcLink(view, card, d);
   const wrapUndo = (res, msg, field = "inboxActed", delta = 1) => undoNotice(msg, async () => {
     const ok = await res.undo();
@@ -7410,9 +8663,9 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
   const bProm = actions.createEl("button", { text: t("promote"), cls: "mod-cta" });
   bProm.onclick = withBusy(bProm, async () => {
-    const res = await promoteDraft(p, d);
+    const res = await promoteDraft(p, d, todayIso);
     if (!res.ok) {
-      new import_obsidian13.Notice(t(res.reason, { p: res.targetPath || "" }));
+      new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -7423,7 +8676,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   bDis.onclick = withBusy(bDis, async () => {
     const res = await dismissDraft(p, d, todayIso);
     if (!res.ok) {
-      new import_obsidian13.Notice(t(res.reason));
+      new import_obsidian14.Notice(t(res.reason));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -7434,7 +8687,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   bTut.onclick = withBusy(bTut, async () => {
     const res = await moveDraftToTutor(p, d);
     if (!res.ok) {
-      new import_obsidian13.Notice(t(res.reason));
+      new import_obsidian14.Notice(t(res.reason));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -7445,21 +8698,83 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   bDef.onclick = withBusy(bDef, async () => {
     const res = await deferDraft(p, d, todayIso);
     if (!res.ok) {
-      new import_obsidian13.Notice(t(res.reason));
+      new import_obsidian14.Notice(t(res.reason));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
     wrapUndo(res, t("deferredTo", { d: res.cool }));
     view.render();
   });
+  actions.createEl("button", { text: t("editDraftBtn"), cls: "cw-btn-quiet" }).onclick = () => {
+    const old = card.querySelector(".cw-draft-ed");
+    if (old) {
+      old.remove();
+      return;
+    }
+    const ed = card.createDiv({ cls: "cw-draft-ed" });
+    const ta = ed.createEl("textarea", { attr: { rows: 4 } });
+    ta.value = d.text;
+    const eActs = ed.createDiv({ cls: "cw-actions" });
+    const bSave = eActs.createEl("button", { text: t("saveDraftBtn") });
+    const bSaveProm = eActs.createEl("button", { text: t("saveAndPromote"), cls: "mod-cta" });
+    const setBusy = (busy) => {
+      bSave.disabled = busy;
+      bSaveProm.disabled = busy;
+    };
+    bSave.onclick = async () => {
+      setBusy(true);
+      try {
+        const res = await editDraft(p, d, ta.value);
+        if (!res.ok) {
+          new import_obsidian14.Notice(t(res.reason));
+          return;
+        }
+        if (res.unchanged) {
+          ed.remove();
+          return;
+        }
+        wrapUndo(res, t("draftUpdated"), "", 0);
+        view.render();
+      } finally {
+        if (ed.isConnected) setBusy(false);
+      }
+    };
+    bSaveProm.onclick = async () => {
+      setBusy(true);
+      try {
+        const edRes = await editDraft(p, d, ta.value);
+        if (!edRes.ok) {
+          new import_obsidian14.Notice(t(edRes.reason));
+          return;
+        }
+        const updated = { ...d, text: edRes.text, end: d.line + edRes.text.split("\n").length - 1 };
+        const promRes = await promoteDraft(p, updated, todayIso);
+        if (!promRes.ok) {
+          if (!edRes.unchanged) await edRes.undo();
+          new import_obsidian14.Notice(t(promRes.reason, { p: promRes.targetPath || "" }));
+          return;
+        }
+        p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+        wrapUndo({
+          undo: async () => {
+            if (!await promRes.undo()) return false;
+            return edRes.unchanged ? true : edRes.undo();
+          }
+        }, t("promotedTo", { p: promRes.targetPath }));
+        view.render();
+      } finally {
+        if (ed.isConnected) setBusy(false);
+      }
+    };
+  };
   card.addEventListener("contextmenu", (evt) => {
     evt.preventDefault();
     evt.stopPropagation();
-    const menu = new import_obsidian13.Menu();
+    const menu = new import_obsidian14.Menu();
     menu.addItem((i) => i.setTitle(t("keepPlain")).setIcon("eraser").onClick(async () => {
       const res = await keepPlainDraft(p, d);
       if (!res.ok) {
-        new import_obsidian13.Notice(t(res.reason));
+        new import_obsidian14.Notice(t(res.reason));
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -7472,7 +8787,10 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
 }
 function renderInboxTab(view, sec, pool, todayIso) {
   renderHarvestPanel(view, sec, todayIso);
+  renderInboxQuickAdd(view, sec, todayIso);
+  renderInboxBudgetBar(view, sec, todayIso);
   const drafts = pool.inbox || [];
+  renderMergePanel(view, sec, drafts, todayIso);
   if (!drafts.length) {
     sec.createDiv({ cls: "cw-hint", text: t("inboxEmpty") });
     return;
@@ -7513,12 +8831,56 @@ function renderInboxTab(view, sec, pool, todayIso) {
     for (const d of stale) renderInboxCard(view, det, d, todayIso);
   }
 }
-function renderTutorTab(view, sec, pool) {
+function renderTutorTab(view, sec, pool, todayIso) {
+  const p = view.plugin, addBar = sec.createDiv({ cls: "cw-tutor-add" });
+  const inp = addBar.createEl("input", { attr: { type: "text", placeholder: t("tutorAddPlaceholder") } });
+  const addBtn = addBar.createEl("button", { text: t("tutorAddBtn"), cls: "mod-cta" });
+  const submitAdd = async () => {
+    const val = inp.value.trim();
+    if (!val || addBtn.disabled) return;
+    addBtn.disabled = true;
+    inp.disabled = true;
+    try {
+      const res = await queueTutorItem(p, { text: val, todayIso: todayIso || p.tracker.businessDay(), reason: t("tutorManualAdd") });
+      if (!res.ok) {
+        if ((res.reason === "dupTarget" || res.reason === "harvestDupKey") && res.summary) {
+          p._pendingTutorSummary = res.summary;
+          new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
+          view.render();
+          return;
+        }
+        new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
+        return;
+      }
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      p._pendingTutorSummary = res.summary;
+      undoNotice(t("queuedTutorMsg"), async () => {
+        const ok = await res.undo();
+        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        view.render();
+        return ok;
+      });
+      view.render();
+    } finally {
+      if (addBtn.isConnected) {
+        addBtn.disabled = false;
+        inp.disabled = false;
+      }
+    }
+  };
+  addBtn.onclick = submitAdd;
+  inp.addEventListener("keydown", (evt) => {
+    if (evt.key === "Enter" && !evt.isComposing) {
+      evt.preventDefault();
+      submitAdd();
+    }
+  });
   const items = pool.tutor || [];
   if (!items.length) {
     sec.createDiv({ cls: "cw-hint", text: t("tutorEmpty") });
     return;
   }
+  const wantOpen = p._pendingTutorSummary;
   for (const it of items) {
     const row = sec.createDiv({ cls: "cw-card cw-tutor-row" });
     row.createDiv({ cls: "cw-text", text: it.summary });
@@ -7542,7 +8904,7 @@ function renderTutorTab(view, sec, pool) {
     bDone.onclick = withBusy(bDone, async () => {
       const res = await toggleTutorDone(view.plugin, it);
       if (!res.ok) {
-        new import_obsidian13.Notice(t(res.reason));
+        new import_obsidian14.Notice(t(res.reason));
         return;
       }
       view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
@@ -7554,6 +8916,10 @@ function renderTutorTab(view, sec, pool) {
       });
       view.render();
     });
+    if (wantOpen && it.summary === wantOpen) {
+      p._pendingTutorSummary = "";
+      openTutorQueueChat(view, row, it);
+    }
   }
 }
 function renderWalkTabs(view, title, { mode, subj, hasLang, inboxOn, pool, todayBiz }) {
@@ -7621,17 +8987,36 @@ function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since, subj, 
     view.render();
   });
 }
-function showWalkCardMenu(view, evt, it, st, onUncard, cardEl) {
+function showWalkCardMenu(view, evt, it, st, onUncard, cardEl, opts = {}) {
   evt.preventDefault();
   evt.stopPropagation();
-  const p = view.plugin, menu = new import_obsidian13.Menu();
-  menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
+  const p = view.plugin, menu = new import_obsidian14.Menu(), hasInbox = !!trimSlashes(p.settings.inboxFolder || "");
+  if (typeof onUncard === "function") {
+    menu.addItem((i) => i.setTitle(it.kind === "card" ? t("uncardCard") : t("uncardCloze")).setIcon("eraser").onClick(onUncard));
+  }
+  if (hasInbox && typeof opts.onRetireObsolete === "function") {
+    menu.addItem((i) => i.setTitle(t("retireObsolete")).setIcon("archive").onClick(opts.onRetireObsolete));
+  }
   if (st?.card?.cardId && p.scheduler.isLocal()) {
     menu.addItem((i) => i.setTitle(t("buryCard")).setIcon("clock").onClick(async () => {
       const res = await p.scheduler.buryCard(st.card.cardId);
       if (res?.undo) undoNotice(t("buriedOne"), res.undo);
       st.done?.();
     }));
+  }
+  if (hasInbox) {
+    menu.addItem((i) => i.setTitle(t("markHelped")).setIcon("sparkles").onClick(async () => {
+      const res = await logHelpedCard(p, it, p.tracker.businessDay());
+      if (!res.ok) return;
+      opts.onHelped?.();
+      undoNotice(t("markedHelpedMsg"), async () => {
+        const ok = await res.undo();
+        if (ok) opts.onHelped?.();
+        return ok;
+      });
+    }));
+    menu.addItem((i) => i.setTitle(t("mergeAddCard")).setIcon("layers").onClick(() => addToMergeBasket(view, it)));
+    menu.addItem((i) => i.setTitle(t("queueTutor")).setIcon("list-plus").onClick(() => queueWalkCard(view, it, t("tutorManual"))));
   }
   menu.addItem((i) => i.setTitle(t("copyTutor")).setIcon("message-circle").onClick(async () => {
     if (await copyTutorPrompt(buildCardTutorPrompt(it, t("tutorManual")))) tryResolveLeech(view, cardEl, st);
@@ -7646,7 +9031,7 @@ function showWalkCardMenu(view, evt, it, st, onUncard, cardEl) {
 }
 
 // src/walk-card.js
-var import_obsidian14 = require("obsidian");
+var import_obsidian15 = require("obsidian");
 
 // src/interlude.js
 var IMG_EXTS = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "webp", "gif", "avif", "bmp"]);
@@ -7855,9 +9240,20 @@ function renderWalkCard(view, parent, it, depth) {
   const metaEl = c.createDiv({ cls: "cw-meta" });
   metaEl.createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
   if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
+  const helpedBadge = metaEl.createSpan({ cls: "cw-helped-badge" });
+  helpedBadge.setCssStyles({ display: "none" });
+  const refreshHelped = () => readHelpedCount(p, it).then((cnt) => {
+    if (!helpedBadge.isConnected) return;
+    helpedBadge.setCssStyles({ display: cnt > 0 ? "" : "none" });
+    if (cnt > 0) {
+      helpedBadge.setText(`★ ${cnt}`);
+      helpedBadge.setAttr("aria-label", t("helpedBadgeTip", { n: cnt }));
+    }
+  });
+  refreshHelped();
   const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
   bindInternalLinks(view.app, body, it.file.path);
-  const md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
+  let md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
   const hiddenOf = (target, rev) => {
     if (it.kind === "card") {
       if (rev && lines.length > 1) return cardMd(lines.slice(1).join("\n")) + "\n\n…";
@@ -7866,6 +9262,18 @@ function renderWalkCard(view, parent, it, depth) {
     return clozeMask(md, target);
   };
   const st = createCardState(it, prev, full, hiddenOf(null, false), (opts) => view.dismissWalk(c, opts));
+  const makeTutorBtn = (target) => {
+    const eng = resolveTutorEngine(p.settings.tutorEngine, !!getTutorDelegator(p));
+    const tb = target.createEl("button", {
+      text: t("tutorBtn"),
+      cls: "cw-tutor-btn",
+      attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") }
+    });
+    tb.onclick = (evt) => {
+      evt.stopPropagation();
+      openCardTutor(view, c, st, tb);
+    };
+  };
   const lateOf = () => view.lastLate?.get(p.scheduler.noteKey(it)) || 0;
   const leechLimit = () => Math.max(0, Number(p.settings.leechThreshold) || 0);
   const refreshFrames = () => applyCardFrames(c, st, lateOf(), p.isPlayMode(), leechLimit(), p.isPlayMode() ? p.scheduler.ghostOf(st.card) : null);
@@ -7876,13 +9284,13 @@ function renderWalkCard(view, parent, it, depth) {
       const L = (await view.app.vault.cachedRead(it.file)).split("\n"), items = view.app.metadataCache.getFileCache(it.file)?.listItems || [], end = listEnds(items).get(x.line);
       if (seq !== st.paintSeq) return;
       if (end == null || L.slice(it.line, it.end + 1).join("\n") !== it.text) {
-        new import_obsidian14.Notice(t("ctxStale"));
+        new import_obsidian15.Notice(t("ctxStale"));
         st.level = null;
         crumbs();
       } else out = ctxMd(L, x.line, end, it, !st.revealed && it.kind === "card" ? lines[0] + (lines.length > 1 ? "\n	- …" : "") : m);
     }
     body.empty();
-    await import_obsidian14.MarkdownRenderer.render(view.app, out, body, it.file.path, view);
+    await import_obsidian15.MarkdownRenderer.render(view.app, out, body, it.file.path, view);
     if (seq !== st.paintSeq || out === m) return;
     const tw = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     let n;
@@ -7900,7 +9308,7 @@ function renderWalkCard(view, parent, it, depth) {
       const tx = plain(x.text), a = bc.createSpan({ cls: "cw-crumb", text: tx.length > 40 ? tx.slice(0, 39) + "…" : tx, attr: { "aria-label": (tx.length > 40 ? tx + "\n" : "") + t("crumbTip") } });
       a.onclick = (evt) => {
         evt.stopPropagation();
-        if (import_obsidian14.Keymap.isModEvent(evt)) openAt(view.app, it.file, x.line, evt);
+        if (import_obsidian15.Keymap.isModEvent(evt)) openAt(view.app, it.file, x.line, evt);
         else {
           st.level = i;
           p.recordDayPlay((dp) => recordDayCount(dp, "ctxExpanded", 1));
@@ -7919,30 +9327,43 @@ function renderWalkCard(view, parent, it, depth) {
   };
   crumbs();
   paint();
+  st.onReplace = (nextText) => {
+    it.text = nextText;
+    it.end = it.line + nextText.split("\n").length - 1;
+    md = cardMd(nextText);
+    lines = md.split("\n");
+    full = clozeReveal(md);
+    paint();
+  };
   if (prev) {
     c.cwState = { st, refill: () => {
     }, refreshMode: refreshFrames };
     refreshFrames();
-    c.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
+    const foot = c.createDiv({ cls: "cw-prev-foot" });
+    foot.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
+    makeTutorBtn(foot);
     c.addEventListener("mousedown", () => view.select(c));
     c.onclick = (evt) => {
-      if (import_obsidian14.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
+      if (import_obsidian15.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
     };
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped }));
     return c;
   }
   const packNow = () => p.isPlayMode() ? normalizeFxPack(p.settings.fxPack) : "classic";
-  const doUncard = async () => {
+  const retireCard = async (mode = "uncard") => {
     const res = await p.poolService.uncard(it);
     if (!res.ok) {
-      new import_obsidian14.Notice(t(res.reason));
+      new import_obsidian15.Notice(t(res.reason));
       return;
     }
+    const ret = mode === "obsolete" ? await logRetiredCard(p, it, { tag: "obsolete" }) : null;
     p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
     tryResolveLeech(view, c, st);
     for (const v of p.views()) v.updateGoal();
-    undoNotice(t("uncarded", { f: it.file.basename }), async () => {
+    undoNotice(mode === "obsolete" ? t("retiredObsoleteMsg") : t("uncarded", { f: it.file.basename }), async () => {
       const ok = await res.undo();
       if (ok) {
+        if (ret?.undo) await ret.undo();
         p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1));
         for (const v of p.views()) v.updateGoal();
       }
@@ -7951,6 +9372,8 @@ function renderWalkCard(view, parent, it, depth) {
     if (p.settings.fxSound) FX.erase(fxVol(p.settings), packNow());
     view.dismissWalk(c);
   };
+  const doUncard = () => retireCard("uncard");
+  const doRetireObsolete = () => retireCard("obsolete");
   const row = c.createDiv({ cls: "cw-actions" }), statusEl = p.scheduler.enabled ? c.createDiv({ cls: "cw-anki", text: "…" }) : null;
   const doBurn = async (bb) => {
     const rect = bb.getBoundingClientRect();
@@ -7998,19 +9421,16 @@ function renderWalkCard(view, parent, it, depth) {
       setTimeout(() => st.done?.(), 650);
     } catch (e) {
       row.querySelectorAll("button").forEach((x) => x.disabled = false);
-      new import_obsidian14.Notice(t("notRecorded", { e: e.message || e }));
+      new import_obsidian15.Notice(t("notRecorded", { e: e.message || e }));
     }
   };
-  const appendTutorBtn = () => {
-    const eng = resolveTutorEngine(p.settings.tutorEngine, !!getTutorDelegator(p));
-    const tb = row.createEl("button", {
-      text: t("tutorBtn"),
-      cls: "cw-tutor-btn",
-      attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") }
-    });
-    tb.onclick = (evt) => {
+  const appendTutorBtn = () => makeTutorBtn(row);
+  const syncScenarioBtn = () => {
+    if (st.answered || !st.card || stageOf(st.card.interval, st.card.queue ?? 2).id < 2 || Number(st.card.interval) < MATURE_SCENARIO_MIN_DAYS || row.querySelector(".cw-scenario-btn")) return;
+    const sb = row.createEl("button", { text: t("scenarioBtn"), cls: "cw-scenario-btn cw-btn-quiet", attr: { "aria-label": t("scenarioTip") } });
+    sb.onclick = (evt) => {
       evt.stopPropagation();
-      openCardTutor(view, c, st, tb);
+      openCardTutor(view, c, st, sb, { scenarioCheck: true });
     };
   };
   const syncButtons = () => {
@@ -8032,6 +9452,7 @@ function renderWalkCard(view, parent, it, depth) {
       };
     }
     appendTutorBtn();
+    syncScenarioBtn();
     const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
     ub.onclick = (evt) => {
       evt.stopPropagation();
@@ -8083,6 +9504,7 @@ function renderWalkCard(view, parent, it, depth) {
     statusEl.toggleClass("is-off", !!res.off);
     refreshFrames();
     syncButtons();
+    syncScenarioBtn();
   };
   const refreshMode = () => {
     refreshFrames();
@@ -8094,9 +9516,9 @@ function renderWalkCard(view, parent, it, depth) {
   attachFocusSwipe(view, c, st);
   c.addEventListener("mousedown", () => view.select(c));
   c.onclick = (evt) => {
-    if (import_obsidian14.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
+    if (import_obsidian15.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
   };
-  c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c));
+  c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped }));
   return c;
 }
 function answerButtons(view, row, el, st, cardEl) {
@@ -8228,7 +9650,13 @@ function answerButtons(view, row, el, st, cardEl) {
         }
         maybeShowInterlude(view);
         const delay = swiped ? 120 : !isPlay ? 900 : isBig ? 880 : ease === 1 ? 640 : 520;
-        setTimeout(() => st.done?.(swiped ? { skipFlipOut: true } : void 0), delay);
+        setTimeout(() => {
+          if (st.tutorEl?.isConnected && !st.tutorEl.hasClass("is-hidden")) {
+            st.deferredDone = true;
+            return;
+          }
+          st.done?.(swiped ? { skipFlipOut: true } : void 0);
+        }, delay);
         if (res.checkDuration && await res.checkDuration()) el.setText(el.getText() + t("durWarn"));
       } catch (e) {
         if (swiped) {
@@ -8236,14 +9664,14 @@ function answerButtons(view, row, el, st, cardEl) {
           cardEl.setCssStyles({ transform: "", opacity: "", transition: "" });
         }
         row.querySelectorAll("button").forEach((x) => x.disabled = false);
-        new import_obsidian14.Notice(t("notRecorded", { e: e.message || e }));
+        new import_obsidian15.Notice(t("notRecorded", { e: e.message || e }));
       }
     };
   }
 }
 
 // src/view.js
-var CardView = class _CardView extends import_obsidian15.ItemView {
+var CardView = class _CardView extends import_obsidian16.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -8284,7 +9712,7 @@ var CardView = class _CardView extends import_obsidian15.ItemView {
   async onOpen() {
     this.registerDomEvent(document, "keydown", (evt) => this.onKey(evt));
     this.registerDomEvent(document, "keydown", (evt) => this.focus.onEscape(evt, _CardView), true);
-    this.scope = new import_obsidian15.Scope(this.app.scope);
+    this.scope = new import_obsidian16.Scope(this.app.scope);
     this.register(() => this.focus.dispose());
     this.register(() => this.gamepad.dispose());
     this.plugin.tracker.mark = Date.now();
@@ -8538,7 +9966,7 @@ var CardView = class _CardView extends import_obsidian15.ItemView {
     const subj = mode.startsWith("s:") ? mode.slice(2) : null;
     const range = WALK_RANGES.some((r) => r[0] === p.local.walkRange) ? p.local.walkRange : "all";
     const days = WALK_RANGES.find((r) => r[0] === range)[2];
-    const since = days ? (0, import_obsidian15.moment)(today, "YYYY-MM-DD").subtract(days - 1, "days").valueOf() : -Infinity;
+    const since = days ? (0, import_obsidian16.moment)(today, "YYYY-MM-DD").subtract(days - 1, "days").valueOf() : -Infinity;
     const pool = await p.poolService.walk();
     if (stale()) return;
     const todayBiz = p.tracker.businessDay(), s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
@@ -8549,7 +9977,7 @@ var CardView = class _CardView extends import_obsidian15.ItemView {
       return;
     }
     if (mode === "tutor") {
-      renderTutorTab(this, s, pool);
+      renderTutorTab(this, s, pool, todayBiz);
       return;
     }
     const lang2 = mode === "lang", paused = new Set(Array.isArray(p.settings.pausedSubjects) ? p.settings.pausedSubjects : []);
@@ -8679,7 +10107,7 @@ var CardView = class _CardView extends import_obsidian15.ItemView {
     if (!c?.isConnected) {
       const h = this.history || [];
       if (depth > h.length || !box?.isConnected) {
-        new import_obsidian15.Notice(t("noPrev"));
+        new import_obsidian16.Notice(t("noPrev"));
         return;
       }
       c = this.walkCard(box, h[h.length - depth], depth);
@@ -8708,35 +10136,46 @@ var CardView = class _CardView extends import_obsidian15.ItemView {
 };
 
 // src/settings.js
-var import_obsidian16 = require("obsidian");
-var CWSettings = class extends import_obsidian16.PluginSettingTab {
+var import_obsidian17 = require("obsidian");
+var CWSettings = class extends import_obsidian17.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
+    this._openGroups = /* @__PURE__ */ new Set(["core", "delta"]);
   }
   display() {
     const c = this.containerEl;
     c.empty();
     const p = this.plugin, s = p.settings;
     const save = () => p.saveSettings();
-    const text = (name, desc, key) => new import_obsidian16.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key] ?? "")).onChange(async (v) => {
+    const group = (id, title, defOpen = false) => {
+      const det = c.createEl("details", { cls: "cw-set-group" });
+      det.open = this._openGroups ? this._openGroups.has(id) : defOpen;
+      det.createEl("summary", { cls: "cw-set-sum", text: title });
+      det.addEventListener("toggle", () => {
+        if (det.open) this._openGroups.add(id);
+        else this._openGroups.delete(id);
+      });
+      return det.createDiv({ cls: "cw-set-body" });
+    };
+    const text = (host, name, desc, key) => new import_obsidian17.Setting(host).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key] ?? "")).onChange(async (v) => {
       s[key] = v;
       await save();
     }));
-    const num = (name, desc, key, min = 1, float = false) => new import_obsidian16.Setting(c).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key])).onChange(async (v) => {
+    const num = (host, name, desc, key, min = 1, float = false) => new import_obsidian17.Setting(host).setName(name).setDesc(desc || "").addText((x) => x.setValue(String(s[key])).onChange(async (v) => {
       const n = float ? parseFloat(v) : parseInt(v);
       if (n >= min) {
         s[key] = n;
         await save();
       }
     }));
-    const tog = (name, desc, key) => new import_obsidian16.Setting(c).setName(name).setDesc(desc || "").addToggle((x) => x.setValue(!!s[key]).onChange(async (v) => {
+    const tog = (host, name, desc, key) => new import_obsidian17.Setting(host).setName(name).setDesc(desc || "").addToggle((x) => x.setValue(!!s[key]).onChange(async (v) => {
       s[key] = v;
       await save();
     }));
-    const area = (name, desc, key, rows) => {
+    const area = (host, name, desc, key, rows) => {
       let ta;
-      new import_obsidian16.Setting(c).setName(name).setDesc(desc).addTextArea((x) => {
+      new import_obsidian17.Setting(host).setName(name).setDesc(desc).addTextArea((x) => {
         ta = x;
         x.setValue(String(s[key] ?? "")).onChange(async (v) => {
           s[key] = v;
@@ -8748,25 +10187,24 @@ var CWSettings = class extends import_obsidian16.PluginSettingTab {
       return ta;
     };
     const isAnki = s.schedulerMode === "anki";
-    new import_obsidian16.Setting(c).setName(t("sSched")).setHeading();
-    new import_obsidian16.Setting(c).setName(t("sSchedMode")).setDesc(t("sSchedModeD")).addDropdown((dd) => {
+    const gCore = group("core", t("sGrpCore"), true);
+    new import_obsidian17.Setting(gCore).setName(t("sSchedMode")).setDesc(t("sSchedModeD")).addDropdown((dd) => {
       dd.addOption("local", t("sSchedLocal")).addOption("anki", t("sSchedAnki")).setValue(isAnki ? "anki" : "local").onChange(async (v) => {
         await p.setSchedulerMode(v);
         this.display();
       });
     });
-    new import_obsidian16.Setting(c).setName(t("sCards")).setHeading();
-    text(t("sJournal"), t("sJournalD"), "journalFolder");
-    text(t("sExclude"), t("sExcludeD"), "excludeFolders");
-    text(t("sPrivate"), t("sPrivateD"), "privateLinks");
-    num(t("sCount"), "", "reviewCount");
-    num(t("sGoal"), "", "reviewGoal");
-    new import_obsidian16.Setting(c).setName(t("sSimpleRating")).setDesc(t("sSimpleRatingD")).addToggle((x) => x.setValue(!!s.simpleRating).onChange(async (v) => {
+    text(gCore, t("sJournal"), t("sJournalD"), "journalFolder");
+    text(gCore, t("sExclude"), t("sExcludeD"), "excludeFolders");
+    text(gCore, t("sPrivate"), t("sPrivateD"), "privateLinks");
+    num(gCore, t("sCount"), "", "reviewCount");
+    num(gCore, t("sGoal"), "", "reviewGoal");
+    new import_obsidian17.Setting(gCore).setName(t("sSimpleRating")).setDesc(t("sSimpleRatingD")).addToggle((x) => x.setValue(!!s.simpleRating).onChange(async (v) => {
       s.simpleRating = v;
       await save();
       p.views().forEach((vw) => vw.render());
     }));
-    new import_obsidian16.Setting(c).setName(t("sSwipe")).setDesc(t("sSwipeD")).addDropdown((dd) => {
+    new import_obsidian17.Setting(gCore).setName(t("sSwipe")).setDesc(t("sSwipeD")).addDropdown((dd) => {
       for (const m of SWIPE_MODES) dd.addOption(m, swipeModeLabel(m));
       dd.setValue(normalizeSwipeMode(s.swipeGesture)).onChange(async (v) => {
         s.swipeGesture = normalizeSwipeMode(v);
@@ -8774,162 +10212,137 @@ var CWSettings = class extends import_obsidian16.PluginSettingTab {
         p.views().forEach((vw) => vw.contentEl.toggleClass("cw-swipe-on", isSwipeEnabled(s.swipeGesture, p.mobile)));
       });
     });
-    new import_obsidian16.Setting(c).setName(t("sGamepad")).setDesc(t("sGamepadD")).addToggle((x) => x.setValue(!!s.gamepadEnabled).onChange(async (v) => {
+    new import_obsidian17.Setting(gCore).setName(t("sGamepad")).setDesc(t("sGamepadD")).addToggle((x) => x.setValue(!!s.gamepadEnabled).onChange(async (v) => {
       s.gamepadEnabled = v;
       await save();
       p.views().forEach((vw) => vw.gamepad?.sync());
     }));
-    tog(t("sAutoOpen"), t("sAutoOpenD"), "autoOpen");
-    const subjArea = area(t("sSubjects"), t("sSubjectsD"), "subjects", 6);
+    tog(gCore, t("sAutoOpen"), t("sAutoOpenD"), "autoOpen");
+    const subjArea = area(gCore, t("sSubjects"), t("sSubjectsD"), "subjects", 6);
     let fillSubjBoost = () => {
     };
     subjArea.inputEl.addEventListener("blur", () => fillSubjBoost());
-    new import_obsidian16.Setting(c).setName(t("sSuggest")).setDesc(t("sSuggestD")).addButton((b) => b.setButtonText(t("sSuggestB")).onClick(async () => {
+    new import_obsidian17.Setting(gCore).setName(t("sSuggest")).setDesc(t("sSuggestD")).addButton((b) => b.setButtonText(t("sSuggestB")).onClick(async () => {
       b.setDisabled(true);
       try {
         const lines = await p.subjects.suggest();
         if (!lines.length) {
-          new import_obsidian16.Notice(t("suggestNone"));
+          new import_obsidian17.Notice(t("suggestNone"));
           return;
         }
         s.subjects = [String(s.subjects || "").trim(), ...lines].filter(Boolean).join("\n");
         subjArea.setValue(s.subjects);
         await save();
         fillSubjBoost();
-        new import_obsidian16.Notice(t("suggestAdded", { n: lines.length }));
+        new import_obsidian17.Notice(t("suggestAdded", { n: lines.length }));
       } finally {
         b.setDisabled(false);
       }
     }));
-    new import_obsidian16.Setting(c).setName(t("sWeight")).setHeading();
-    num(t("sRecent"), t("sRecentD"), "recentBoost", 1, true);
-    num(t("sDue"), t("sDueD"), "dueBoost", 1, true);
-    area(t("sBoost"), t("sBoostD"), "boostLinks", 3);
-    num(t("sBoostN"), t("sBoostND"), "linkBoost", 1, true);
-    const subjBox = c.createDiv();
-    fillSubjBoost = () => {
-      subjBox.empty();
-      const subs = p.subjects.list();
-      if (!subs.length) return;
-      const paused = new Set(Array.isArray(s.pausedSubjects) ? s.pausedSubjects : []);
-      new import_obsidian16.Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
-      for (const name of [...subs.map((x) => x.name), t("other")]) {
-        new import_obsidian16.Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
+    const gDelta = group("delta", t("sGrpDelta"), true);
+    if (!trimSlashes(s.inboxFolder) || !String(s.cardTypes || "").trim()) {
+      new import_obsidian17.Setting(gDelta).setName(t("sCogPreset")).setDesc(t("sCogPresetD")).addButton((b) => b.setButtonText(t("sCogPresetBtn")).setCta().onClick(async () => {
+        await enableDefaultInbox(p, lang());
+        p.views().forEach((vw) => vw.render());
+        new import_obsidian17.Notice(t("inboxSetupDone"));
+        this.display();
+      }));
+    }
+    new import_obsidian17.Setting(gDelta).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => {
+      x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
+        s.inboxFolder = v;
+        p.poolService.cache = null;
+        await save();
+      });
+      x.inputEl.addEventListener("blur", () => p.views().forEach((vw) => vw.render()));
+    });
+    const bwSet = num(gDelta, t("sWeeklyBudget"), t("sWeeklyBudgetD"), "inboxWeeklyBudget", 0);
+    bwSet.settingEl.querySelector("input")?.addEventListener("blur", () => p.views().forEach((vw) => vw.render()));
+    const typeArea = area(gDelta, t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);
+    typeArea.inputEl.addEventListener("change", () => {
+      p.poolService.cache = null;
+      p.views().forEach((vw) => vw.render());
+    });
+    const typeBox = gDelta.createDiv();
+    const fillTypeBoost = () => {
+      typeBox.empty();
+      const rules = parseCardTypes(s.cardTypes);
+      if (!rules.length) return;
+      new import_obsidian17.Setting(typeBox).setName(t("sTypeBoost")).setDesc(t("sTypeBoostD"));
+      for (const r of rules) {
+        new import_obsidian17.Setting(typeBox).setName(`${r.name} (${r.tag})`).addText((x) => x.setValue(String(s.typeBoost?.[r.name] ?? 1)).onChange(async (v) => {
           const n = parseFloat(v);
-          if (n >= 1) {
-            (s.subjectBoost || (s.subjectBoost = {}))[name] = n;
+          if (n >= 0.1) {
+            (s.typeBoost || (s.typeBoost = {}))[r.name] = n;
             await save();
           }
-        })).addToggle((tg) => tg.setTooltip(t("sSubjPauseTip")).setValue(paused.has(name)).onChange(async (on) => {
-          if (on) paused.add(name);
-          else paused.delete(name);
-          s.pausedSubjects = [...paused];
-          await save();
         }));
       }
     };
-    fillSubjBoost();
-    new import_obsidian16.Setting(c).setName(t("sLang")).setHeading();
-    text(t("sLangP"), t("sLangPD"), "langPattern");
-    text(t("sLangE"), t("sLangED"), "langExcept");
-    tog(t("sLangG"), t("sLangGD"), "langGuess");
-    text(t("sKnow"), t("sKnowD"), "knowledgeFolders");
-    if (!isAnki) {
-      new import_obsidian16.Setting(c).setName(t("sFsrsRet")).setDesc(t("sFsrsRetD")).addText((x) => x.setValue(String(s.fsrsRetention ?? 0.9)).onChange(async (v) => {
-        const n = parseFloat(v);
-        if (n >= 0.7 && n <= 0.97) {
-          s.fsrsRetention = n;
+    typeArea.inputEl.addEventListener("blur", fillTypeBoost);
+    fillTypeBoost();
+    const trigArea = area(gDelta, t("sDeltaTriggers"), t("sDeltaTriggersD"), "deltaCustomTriggers", 3);
+    trigArea.inputEl.addEventListener("blur", () => {
+      const { invalid } = parseCustomRules(trigArea.getValue(), { allowTag: true });
+      if (invalid.length) new import_obsidian17.Notice(t("sDeltaRuleBad", { r: invalid[0] }));
+    });
+    const igArea = area(gDelta, t("sDeltaIgnore"), t("sDeltaIgnoreD"), "deltaCustomIgnore", 3);
+    igArea.inputEl.addEventListener("blur", () => {
+      const { invalid } = parseCustomRules(igArea.getValue(), { allowTag: false });
+      if (invalid.length) new import_obsidian17.Notice(t("sDeltaRuleBad", { r: invalid[0] }));
+    });
+    text(gDelta, t("sPromoteTarget"), t("sPromoteTargetD"), "inboxPromoteTarget");
+    text(gDelta, t("sInsertBefore"), t("sInsertBeforeD"), "inboxInsertBefore");
+    num(gDelta, t("sLeech"), t("sLeechD"), "leechThreshold", 0);
+    const gTutor = group("tutor", t("sGrpTutor"));
+    const hasDeck = !!getTutorDelegator(p);
+    if (hasDeck) {
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorEngine")).setDesc(t("sTutorEngineD")).addDropdown((dd) => {
+        for (const eng of TUTOR_ENGINES) dd.addOption(eng, tutorEngineLabel(eng));
+        dd.setValue(normalizeTutorEngine(s.tutorEngine)).onChange(async (v) => {
+          s.tutorEngine = normalizeTutorEngine(v);
           await save();
-        }
-      }));
-      num(t("sFsrsMax"), "", "fsrsMaxInterval", 1);
-      text(t("sFsrsLearn"), t("sFsrsLearnD"), "fsrsLearnSteps");
-      text(t("sFsrsRelearn"), t("sFsrsLearnD"), "fsrsRelearnSteps");
-      tog(t("sFsrsFuzz"), t("sFsrsFuzzD"), "fsrsFuzz");
-      tog(t("sFsrsBury"), t("sFsrsBuryD"), "fsrsBurySiblings");
-      text(t("sFsrsEasyDays"), t("sFsrsEasyDaysD"), "fsrsEasyDays");
-      const wArea = area(t("sFsrsWeights"), t("sFsrsWeightsD"), "fsrsWeights", 3);
-      wArea.inputEl.addEventListener("blur", () => {
-        if (!isValidWeightsInput(wArea.getValue())) new import_obsidian16.Notice(t("sFsrsWeightsBad"));
+          this.display();
+          p.views().forEach((vw) => vw.render());
+        });
       });
-      const swArea = area(t("sFsrsSubjWeights"), t("sFsrsSubjWeightsD"), "fsrsSubjectWeights", 3);
-      swArea.inputEl.addEventListener("blur", () => {
-        if (!isValidSubjectWeightsInput(swArea.getValue())) new import_obsidian16.Notice(t("sFsrsSubjWeightsBad"));
-      });
-      new import_obsidian16.Setting(c).setName(t("sExportRevlog")).setDesc(t("sExportRevlogD")).addButton((b) => b.setButtonText(t("sExportRevlogB")).onClick(async () => {
-        b.setDisabled(true);
-        try {
-          const res = await p.scheduler.local.exportRevlogCsv();
-          if (!res.count) {
-            new import_obsidian16.Notice(t("exportRevlogEmpty"));
-            return;
-          }
-          if (!p.mobile && typeof URL?.createObjectURL === "function") {
-            const url = URL.createObjectURL(new Blob([res.csv], { type: "text/csv;charset=utf-8" }));
-            const a = document.body.createEl("a", { attr: { href: url, download: `card-walk-revlog-${p.tracker.businessDay()}.csv` } });
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1e3);
-          }
-          new import_obsidian16.Notice(t("exportRevlogOk", res));
-        } catch (e) {
-          new import_obsidian16.Notice(t("exportRevlogFail", { e: e?.message || e }));
-        } finally {
-          b.setDisabled(false);
-        }
-      }));
-      if (!p.mobile) {
-        new import_obsidian16.Setting(c).setName(t("sImportAnki")).setDesc(t("sImportAnkiD")).addButton((b) => b.setButtonText(t("sImportAnkiB")).onClick(async () => {
-          b.setDisabled(true);
-          try {
-            const res = await p.scheduler.local.importFromAnki();
-            new import_obsidian16.Notice(t("importAnkiOk", res));
-            p.views().forEach((vw) => vw.render());
-          } catch (e) {
-            new import_obsidian16.Notice(t("importAnkiFail", { e: e?.message || e }));
-          } finally {
-            b.setDisabled(false);
-          }
-        }));
-      }
     } else {
-      new import_obsidian16.Setting(c).setName(t("sAnki")).setHeading();
-      tog(t("sAnkiR"), t("sAnkiRD"), "ankiReview");
-      text(t("sAnkiUrl"), "", "ankiUrl");
-      tog(t("sDurChk"), t("sDurChkD"), "durationCheck");
-      tog(t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
-      new import_obsidian16.Setting(c).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
-      text(t("sRelayUrl"), t("sRelayUrlD"), "relayUrl");
-      new import_obsidian16.Setting(c).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
-        x.inputEl.type = "password";
-        x.setValue(String(s.relayToken || "")).onChange(async (v) => {
-          s.relayToken = v;
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorEngine")).setDesc(t("sTutorNoDeckD"));
+    }
+    if (!hasDeck || normalizeTutorEngine(s.tutorEngine) !== "agent-deck") {
+      const prov = normalizeTutorProvider(s.tutorProvider);
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorProvider")).addDropdown((dd) => {
+        for (const pr of TUTOR_PROVIDERS) dd.addOption(pr, tutorProviderLabel(pr));
+        dd.setValue(prov).onChange(async (v) => {
+          s.tutorProvider = normalizeTutorProvider(v);
+          await save();
+          this.display();
+        });
+      });
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorBaseUrl")).setDesc(t("sTutorBaseUrlD")).addText((x) => {
+        x.setPlaceholder(TUTOR_DEFAULTS[prov].url).setValue(String(s.tutorBaseUrl || "")).onChange(async (v) => {
+          s.tutorBaseUrl = v;
           await save();
         });
       });
-      new import_obsidian16.Setting(c).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => {
-        p.local.name = v.trim() || p.local.name;
-        p.saveLocal();
-      }));
-      const test = new import_obsidian16.Setting(c).setName(t("sTest"));
-      test.addButton((b) => b.setButtonText(t("sTest")).onClick(async () => {
-        const t0 = Date.now();
-        try {
-          await p.sync.relay.run([["PING"]]);
-          test.setDesc(t("sTestOk", { ms: Date.now() - t0 }));
-          p.sync.syncState = { connecting: true };
-          p.sync.poll();
-        } catch (e) {
-          test.setDesc(t("sTestFail", { e: e.message || e }));
-        }
-      }));
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorModel")).setDesc(t("sTutorModelD")).addText((x) => {
+        x.setPlaceholder(TUTOR_DEFAULTS[prov].model).setValue(String(s.tutorModel || "")).onChange(async (v) => {
+          s.tutorModel = v;
+          await save();
+        });
+      });
+      new import_obsidian17.Setting(gTutor).setName(t("sTutorApiKey")).setDesc(t("sTutorApiKeyD")).addText((x) => {
+        x.inputEl.type = "password";
+        x.setValue(String(s.tutorApiKey || "")).onChange(async (v) => {
+          s.tutorApiKey = v;
+          await save();
+        });
+      });
     }
-    tog(t("sLog"), t("sLogD"), "reviewLog");
-    text(t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
-    new import_obsidian16.Setting(c).setName(t("sFx")).setHeading();
-    tog(t("sSound"), t("sSoundD"), "fxSound");
-    tog(t("sAnim"), t("sAnimD"), "fxAnim");
-    new import_obsidian16.Setting(c).setName(t("sVol")).setDesc(t("sVolD")).addSlider((sl) => sl.setLimits(0, 100, 5).setValue(Number(s.fxVolume) || 0).setDynamicTooltip().onChange(async (v) => {
+    const gPlay = group("play", t("sGrpPlay"));
+    tog(gPlay, t("sSound"), t("sSoundD"), "fxSound");
+    tog(gPlay, t("sAnim"), t("sAnimD"), "fxAnim");
+    new import_obsidian17.Setting(gPlay).setName(t("sVol")).setDesc(t("sVolD")).addSlider((sl) => sl.setLimits(0, 100, 5).setValue(Number(s.fxVolume) || 0).setDynamicTooltip().onChange(async (v) => {
       s.fxVolume = v;
       await save();
     })).addButton((b) => b.setButtonText(t("sTry")).onClick(() => {
@@ -8944,117 +10357,163 @@ var CWSettings = class extends import_obsidian16.PluginSettingTab {
       setTimeout(() => FX.down(v, pack), 1500);
       setTimeout(() => FX.erase(v, pack), 2400);
     }));
-    new import_obsidian16.Setting(c).setName(t("sPlay")).setHeading();
-    new import_obsidian16.Setting(c).setName(t("sGamify")).setDesc(t("sGamifyD")).addToggle((x) => x.setValue(!!s.gamifyEnabled).onChange(async (v) => {
+    new import_obsidian17.Setting(gPlay).setName(t("sGamify")).setDesc(t("sGamifyD")).addToggle((x) => x.setValue(!!s.gamifyEnabled).onChange(async (v) => {
       s.gamifyEnabled = v;
       await save();
       p.views().forEach((vw) => vw.render());
       this.display();
     }));
     if (s.gamifyEnabled) {
-      new import_obsidian16.Setting(c).setName(t("sFxPack")).setDesc(t("sFxPackD")).addDropdown((dd) => {
+      new import_obsidian17.Setting(gPlay).setName(t("sFxPack")).setDesc(t("sFxPackD")).addDropdown((dd) => {
         for (const pk of FX_PACKS) dd.addOption(pk, fxPackLabel(pk));
         dd.setValue(normalizeFxPack(s.fxPack)).onChange(async (v) => {
           s.fxPack = normalizeFxPack(v);
           await save();
         });
       });
-      new import_obsidian16.Setting(c).setName(t("sRestPass")).setDesc(t("sRestPassD")).addToggle((x) => x.setValue(!!s.gamifyRestPass).onChange(async (v) => {
+      new import_obsidian17.Setting(gPlay).setName(t("sRestPass")).setDesc(t("sRestPassD")).addToggle((x) => x.setValue(!!s.gamifyRestPass).onChange(async (v) => {
         s.gamifyRestPass = v;
         await save();
         p.views().forEach((vw) => vw.updateGoal());
       }));
-      text(t("sInterludeFolder"), t("sInterludeFolderD"), "interludeFolder");
-      num(t("sInterludeEvery"), t("sInterludeEveryD"), "interludeEvery", 1);
+      text(gPlay, t("sInterludeFolder"), t("sInterludeFolderD"), "interludeFolder");
+      num(gPlay, t("sInterludeEvery"), t("sInterludeEveryD"), "interludeEvery", 1);
     }
-    new import_obsidian16.Setting(c).setName(t("sTutor")).setHeading();
-    const hasDeck = !!getTutorDelegator(p);
-    if (hasDeck) {
-      new import_obsidian16.Setting(c).setName(t("sTutorEngine")).setDesc(t("sTutorEngineD")).addDropdown((dd) => {
-        for (const eng of TUTOR_ENGINES) dd.addOption(eng, tutorEngineLabel(eng));
-        dd.setValue(normalizeTutorEngine(s.tutorEngine)).onChange(async (v) => {
-          s.tutorEngine = normalizeTutorEngine(v);
-          await save();
-          this.display();
-          p.views().forEach((vw) => vw.render());
-        });
-      });
-    } else {
-      new import_obsidian16.Setting(c).setName(t("sTutorEngine")).setDesc(t("sTutorNoDeckD"));
-    }
-    if (!hasDeck || normalizeTutorEngine(s.tutorEngine) !== "agent-deck") {
-      const prov = normalizeTutorProvider(s.tutorProvider);
-      new import_obsidian16.Setting(c).setName(t("sTutorProvider")).addDropdown((dd) => {
-        for (const pr of TUTOR_PROVIDERS) dd.addOption(pr, tutorProviderLabel(pr));
-        dd.setValue(prov).onChange(async (v) => {
-          s.tutorProvider = normalizeTutorProvider(v);
-          await save();
-          this.display();
-        });
-      });
-      new import_obsidian16.Setting(c).setName(t("sTutorBaseUrl")).setDesc(t("sTutorBaseUrlD")).addText((x) => {
-        x.setPlaceholder(TUTOR_DEFAULTS[prov].url).setValue(String(s.tutorBaseUrl || "")).onChange(async (v) => {
-          s.tutorBaseUrl = v;
-          await save();
-        });
-      });
-      new import_obsidian16.Setting(c).setName(t("sTutorModel")).setDesc(t("sTutorModelD")).addText((x) => {
-        x.setPlaceholder(TUTOR_DEFAULTS[prov].model).setValue(String(s.tutorModel || "")).onChange(async (v) => {
-          s.tutorModel = v;
-          await save();
-        });
-      });
-      new import_obsidian16.Setting(c).setName(t("sTutorApiKey")).setDesc(t("sTutorApiKeyD")).addText((x) => {
-        x.inputEl.type = "password";
-        x.setValue(String(s.tutorApiKey || "")).onChange(async (v) => {
-          s.tutorApiKey = v;
-          await save();
-        });
-      });
-    }
-    new import_obsidian16.Setting(c).setName(t("sCog")).setHeading();
-    const typeArea = area(t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);
-    typeArea.inputEl.addEventListener("change", () => {
-      p.poolService.cache = null;
-      p.views().forEach((vw) => vw.render());
-    });
-    const typeBox = c.createDiv();
-    const fillTypeBoost = () => {
-      typeBox.empty();
-      const rules = parseCardTypes(s.cardTypes);
-      if (!rules.length) return;
-      new import_obsidian16.Setting(typeBox).setName(t("sTypeBoost")).setDesc(t("sTypeBoostD"));
-      for (const r of rules) {
-        new import_obsidian16.Setting(typeBox).setName(`${r.name} (${r.tag})`).addText((x) => x.setValue(String(s.typeBoost?.[r.name] ?? 1)).onChange(async (v) => {
+    const gAdv = group("adv", t("sGrpAdv"));
+    new import_obsidian17.Setting(gAdv).setName(t("sWeight")).setHeading();
+    num(gAdv, t("sRecent"), t("sRecentD"), "recentBoost", 1, true);
+    num(gAdv, t("sDue"), t("sDueD"), "dueBoost", 1, true);
+    area(gAdv, t("sBoost"), t("sBoostD"), "boostLinks", 3);
+    num(gAdv, t("sBoostN"), t("sBoostND"), "linkBoost", 1, true);
+    const subjBox = gAdv.createDiv();
+    fillSubjBoost = () => {
+      subjBox.empty();
+      const subs = p.subjects.list();
+      if (!subs.length) return;
+      const paused = new Set(Array.isArray(s.pausedSubjects) ? s.pausedSubjects : []);
+      new import_obsidian17.Setting(subjBox).setName(t("sSubjB")).setDesc(t("sSubjBD"));
+      for (const name of [...subs.map((x) => x.name), t("other")]) {
+        new import_obsidian17.Setting(subjBox).setName(name).addText((x) => x.setValue(String(s.subjectBoost?.[name] ?? 1)).onChange(async (v) => {
           const n = parseFloat(v);
-          if (n >= 0.1) {
-            (s.typeBoost || (s.typeBoost = {}))[r.name] = n;
+          if (n >= 1) {
+            (s.subjectBoost || (s.subjectBoost = {}))[name] = n;
             await save();
           }
+        })).addToggle((tg) => tg.setTooltip(t("sSubjPauseTip")).setValue(paused.has(name)).onChange(async (on) => {
+          if (on) paused.add(name);
+          else paused.delete(name);
+          s.pausedSubjects = [...paused];
+          await save();
         }));
       }
     };
-    typeArea.inputEl.addEventListener("blur", fillTypeBoost);
-    fillTypeBoost();
-    new import_obsidian16.Setting(c).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => {
-      x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
-        s.inboxFolder = v;
-        p.poolService.cache = null;
-        await save();
+    fillSubjBoost();
+    new import_obsidian17.Setting(gAdv).setName(t("sLang")).setHeading();
+    text(gAdv, t("sLangP"), t("sLangPD"), "langPattern");
+    text(gAdv, t("sLangE"), t("sLangED"), "langExcept");
+    tog(gAdv, t("sLangG"), t("sLangGD"), "langGuess");
+    text(gAdv, t("sKnow"), t("sKnowD"), "knowledgeFolders");
+    if (!isAnki) {
+      new import_obsidian17.Setting(gAdv).setName(t("sSched")).setHeading();
+      new import_obsidian17.Setting(gAdv).setName(t("sFsrsRet")).setDesc(t("sFsrsRetD")).addText((x) => x.setValue(String(s.fsrsRetention ?? 0.9)).onChange(async (v) => {
+        const n = parseFloat(v);
+        if (n >= 0.7 && n <= 0.97) {
+          s.fsrsRetention = n;
+          await save();
+        }
+      }));
+      num(gAdv, t("sFsrsMax"), "", "fsrsMaxInterval", 1);
+      text(gAdv, t("sFsrsLearn"), t("sFsrsLearnD"), "fsrsLearnSteps");
+      text(gAdv, t("sFsrsRelearn"), t("sFsrsLearnD"), "fsrsRelearnSteps");
+      tog(gAdv, t("sFsrsFuzz"), t("sFsrsFuzzD"), "fsrsFuzz");
+      tog(gAdv, t("sFsrsBury"), t("sFsrsBuryD"), "fsrsBurySiblings");
+      text(gAdv, t("sFsrsEasyDays"), t("sFsrsEasyDaysD"), "fsrsEasyDays");
+      const wArea = area(gAdv, t("sFsrsWeights"), t("sFsrsWeightsD"), "fsrsWeights", 3);
+      wArea.inputEl.addEventListener("blur", () => {
+        if (!isValidWeightsInput(wArea.getValue())) new import_obsidian17.Notice(t("sFsrsWeightsBad"));
       });
-      x.inputEl.addEventListener("blur", () => p.views().forEach((vw) => vw.render()));
-    });
-    text(t("sPromoteTarget"), t("sPromoteTargetD"), "inboxPromoteTarget");
-    text(t("sInsertBefore"), t("sInsertBeforeD"), "inboxInsertBefore");
-    num(t("sLeech"), t("sLeechD"), "leechThreshold", 0);
+      const swArea = area(gAdv, t("sFsrsSubjWeights"), t("sFsrsSubjWeightsD"), "fsrsSubjectWeights", 3);
+      swArea.inputEl.addEventListener("blur", () => {
+        if (!isValidSubjectWeightsInput(swArea.getValue())) new import_obsidian17.Notice(t("sFsrsSubjWeightsBad"));
+      });
+      new import_obsidian17.Setting(gAdv).setName(t("sExportRevlog")).setDesc(t("sExportRevlogD")).addButton((b) => b.setButtonText(t("sExportRevlogB")).onClick(async () => {
+        b.setDisabled(true);
+        try {
+          const res = await p.scheduler.local.exportRevlogCsv();
+          if (!res.count) {
+            new import_obsidian17.Notice(t("exportRevlogEmpty"));
+            return;
+          }
+          if (!p.mobile && typeof URL?.createObjectURL === "function") {
+            const url = URL.createObjectURL(new Blob([res.csv], { type: "text/csv;charset=utf-8" }));
+            const a = document.body.createEl("a", { attr: { href: url, download: `card-walk-revlog-${p.tracker.businessDay()}.csv` } });
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1e3);
+          }
+          new import_obsidian17.Notice(t("exportRevlogOk", res));
+        } catch (e) {
+          new import_obsidian17.Notice(t("exportRevlogFail", { e: e?.message || e }));
+        } finally {
+          b.setDisabled(false);
+        }
+      }));
+      if (!p.mobile) {
+        new import_obsidian17.Setting(gAdv).setName(t("sImportAnki")).setDesc(t("sImportAnkiD")).addButton((b) => b.setButtonText(t("sImportAnkiB")).onClick(async () => {
+          b.setDisabled(true);
+          try {
+            const res = await p.scheduler.local.importFromAnki();
+            new import_obsidian17.Notice(t("importAnkiOk", res));
+            p.views().forEach((vw) => vw.render());
+          } catch (e) {
+            new import_obsidian17.Notice(t("importAnkiFail", { e: e?.message || e }));
+          } finally {
+            b.setDisabled(false);
+          }
+        }));
+      }
+    } else {
+      new import_obsidian17.Setting(gAdv).setName(t("sAnki")).setHeading();
+      tog(gAdv, t("sAnkiR"), t("sAnkiRD"), "ankiReview");
+      text(gAdv, t("sAnkiUrl"), "", "ankiUrl");
+      tog(gAdv, t("sDurChk"), t("sDurChkD"), "durationCheck");
+      tog(gAdv, t("sAutoSync"), t("sAutoSyncD"), "ankiAutoSync");
+      new import_obsidian17.Setting(gAdv).setName(t("sSync")).setDesc(t("sSyncD")).setHeading();
+      text(gAdv, t("sRelayUrl"), t("sRelayUrlD"), "relayUrl");
+      new import_obsidian17.Setting(gAdv).setName(t("sRelayTok")).setDesc(t("sRelayTokD")).addText((x) => {
+        x.inputEl.type = "password";
+        x.setValue(String(s.relayToken || "")).onChange(async (v) => {
+          s.relayToken = v;
+          await save();
+        });
+      });
+      new import_obsidian17.Setting(gAdv).setName(t("sDevName")).setDesc(t("sDevNameD")).addText((x) => x.setValue(p.local.name).onChange((v) => {
+        p.local.name = v.trim() || p.local.name;
+        p.saveLocal();
+      }));
+      const testBtn = new import_obsidian17.Setting(gAdv).setName(t("sTest"));
+      testBtn.addButton((b) => b.setButtonText(t("sTest")).onClick(async () => {
+        const t0 = Date.now();
+        try {
+          await p.sync.relay.run([["PING"]]);
+          testBtn.setDesc(t("sTestOk", { ms: Date.now() - t0 }));
+          p.sync.syncState = { connecting: true };
+          p.sync.poll();
+        } catch (e) {
+          testBtn.setDesc(t("sTestFail", { e: e.message || e }));
+        }
+      }));
+    }
+    tog(gAdv, t("sLog"), t("sLogD"), "reviewLog");
+    text(gAdv, t("sLogTpl"), t("sLogTplD", { tpl: t("logTpl") }), "reviewLogTemplate");
   }
 };
 
 // src/main.js
-var CardWalk = class extends import_obsidian17.Plugin {
+var CardWalk = class extends import_obsidian18.Plugin {
   async onload() {
-    this.mobile = !!import_obsidian17.Platform?.isMobile;
-    initI18n(() => obsidian.getLanguage?.() || import_obsidian17.moment.locale() || "en");
+    this.mobile = !!import_obsidian18.Platform?.isMobile;
+    initI18n(() => obsidian.getLanguage?.() || import_obsidian18.moment.locale() || "en");
     this.settings = Object.assign({}, DEFAULTS, await this.loadData());
     this.local = this.loadLocal();
     this.ankiClient = new AnkiClient(this);
@@ -9080,7 +10539,7 @@ var CardWalk = class extends import_obsidian17.Plugin {
       callback: async () => {
         if (this.scheduler.isLocal()) {
           await this.scheduler.flush();
-          new import_obsidian17.Notice(t("localSaved"));
+          new import_obsidian18.Notice(t("localSaved"));
         } else this.sync.poll(true);
       }
     });
@@ -9089,7 +10548,7 @@ var CardWalk = class extends import_obsidian17.Plugin {
       name: t("togglePlayMode"),
       callback: () => {
         if (!this.settings.gamifyEnabled) {
-          new import_obsidian17.Notice(t("playModeDisabled"));
+          new import_obsidian18.Notice(t("playModeDisabled"));
           return;
         }
         this.setPlayMode(!this.isPlayMode());
@@ -9112,6 +10571,75 @@ var CardWalk = class extends import_obsidian17.Plugin {
         await runHarvestNow(vw);
       }
     });
+    const captureEditor = (editor, ctx) => {
+      const raw = (editor.getSelection() || "").trim() || editor.getLine(editor.getCursor().line).trim();
+      if (!raw) {
+        new import_obsidian18.Notice(t("cmdEmptyLine"));
+        return null;
+      }
+      const lineNo = editor.getCursor().line + 1, file = ctx?.file || this.app.workspace.getActiveFile();
+      return { raw, src: file ? `${file.path}#L${lineNo}` : "" };
+    };
+    this.addCommand({
+      id: "send-to-tutor",
+      name: t("cmdSendTutor"),
+      editorCallback: async (editor, ctx) => {
+        const cap = captureEditor(editor, ctx);
+        if (!cap) return;
+        await this.ensureInboxReady();
+        const res = await queueTutorItem(this, { text: cap.raw, src: cap.src, reason: t("tutorManualAdd"), todayIso: this.tracker.businessDay() });
+        if (res.ok) {
+          this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+          this._pendingTutorSummary = res.summary;
+          undoNotice(t("queuedTutorMsg"), async () => {
+            const ok = await res.undo();
+            if (ok) this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+            this.views().forEach((vw) => vw.render());
+            return ok;
+          });
+        } else if ((res.reason === "dupTarget" || res.reason === "harvestDupKey") && res.summary) {
+          new import_obsidian18.Notice(t(res.reason, { p: res.targetPath || "" }));
+          this._pendingTutorSummary = res.summary;
+        } else {
+          new import_obsidian18.Notice(t(res.reason, { p: res.targetPath || "" }));
+          return;
+        }
+        this.local.walkMode = "tutor";
+        this.saveLocal();
+        await this.openView(true);
+      }
+    });
+    this.addCommand({
+      id: "send-to-inbox",
+      name: t("cmdSendInbox"),
+      editorCallback: async (editor, ctx) => {
+        const cap = captureEditor(editor, ctx);
+        if (!cap) return;
+        await this.ensureInboxReady();
+        const today = this.tracker.businessDay(), key = deltaKey(`manual
+${cap.src}
+${cap.raw}`);
+        const reasonLabel = t("manualCapture"), isCard = /(?:^|\s)#(?:card|flashcard|reversed)\b|==[^=\n]+==/i.test(cap.raw);
+        const arrow = !isCard ? splitBeliefArrow(cap.raw) : null;
+        const cls = !isCard && !arrow ? classifyQuestion(cap.raw, { mode: "journal", customRules: getCustomRuleSet(this.settings) }) : null;
+        const draft = isCard ? normalizeLlmDraft(cap.raw, { src: cap.src, key, seen: 1 }, { coolIso: today, reasonLabel }) : arrow ? buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, src: cap.src, key, reasonLabel, langCode: lang() }) : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+        const res = await saveInboxDraft(this, draft, { dateIso: today, key });
+        if (!res.ok) {
+          new import_obsidian18.Notice(t(res.reason, { p: res.targetPath || "" }));
+          return;
+        }
+        this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+        undoNotice(t("harvestSaved", { p: res.path }), async () => {
+          const ok = await res.undo();
+          if (ok) this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          this.views().forEach((vw) => vw.render());
+          return ok;
+        });
+        this.local.walkMode = "inbox";
+        this.saveLocal();
+        await this.openView(true);
+      }
+    });
     this.app.workspace.onLayoutReady(async () => {
       const today = todayKey();
       if (this.settings.autoOpen && this.local.lastAutoOpen !== today) {
@@ -9126,6 +10654,11 @@ var CardWalk = class extends import_obsidian17.Plugin {
         this.registerInterval(window.setInterval(() => this.subjects.classify().catch((e) => console.warn("[card-walk] 归学科", e)), 30 * 60 * 1e3));
       }
     });
+  }
+  async ensureInboxReady() {
+    if (String(this.settings.inboxFolder || "").trim()) return;
+    await enableDefaultInbox(this, lang());
+    new import_obsidian18.Notice(t("inboxSetupDone"));
   }
   onunload() {
     this._unloaded = true;
@@ -9235,7 +10768,7 @@ var CardWalk = class extends import_obsidian17.Plugin {
       }, 250);
     }
     if (this.settings.fxSound) setTimeout(() => FX.goal(fxVol(this.settings), pack), 250);
-    new import_obsidian17.Notice(t("goalDone", { goal }));
+    new import_obsidian18.Notice(t("goalDone", { goal }));
   }
   isPlayMode() {
     return resolvePlayMode(this.settings.gamifyEnabled, this.local.playMode);
@@ -9277,7 +10810,7 @@ var CardWalk = class extends import_obsidian17.Plugin {
     const m = this.mobile;
     const l = Object.assign({ goalHist: {}, walkMode: "main", walkRange: "all", walkStyle: "standard", lastAutoOpen: "", mine: [], playMode: null }, this.lsGet("local") || {});
     if (!l.dev) l.dev = (m ? "m-" : "d-") + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    if (!l.name) l.name = m ? import_obsidian17.Platform.isIosApp ? import_obsidian17.Platform.isTablet ? "iPad" : "iPhone" : "Android" : import_obsidian17.Platform.isMacOS ? "Mac" : import_obsidian17.Platform.isWin ? "Windows" : "Linux";
+    if (!l.name) l.name = m ? import_obsidian18.Platform.isIosApp ? import_obsidian18.Platform.isTablet ? "iPad" : "iPhone" : "Android" : import_obsidian18.Platform.isMacOS ? "Mac" : import_obsidian18.Platform.isWin ? "Windows" : "Linux";
     this.lsSet("local", l);
     return l;
   }

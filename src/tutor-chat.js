@@ -4,6 +4,7 @@ import { LIST_PREFIX_RE, cardMd, cardText, stripBlockId } from "./card-text.js";
 import { normalizeLlmDraft } from "./delta.js";
 import { tryResolveLeech } from "./gamify-ui.js";
 import { saveInboxDraft } from "./harvest.js";
+import { replaceCardBlock } from "./inbox.js";
 import { lang, t } from "./i18n.js";
 import {
     buildTutorSystemPrompt,
@@ -37,12 +38,12 @@ function tutorReason(st, lt) {
     return t("tutorAfterReveal");
 }
 
-export async function openCardTutor(view, cardEl, st, btn) {
+export async function openCardTutor(view, cardEl, st, btn, { scenarioCheck = false } = {}) {
     const p = view.plugin;
     const hasDeck = !!getTutorDelegator(p);
-    const engine = resolveTutorEngine(p.settings.tutorEngine, hasDeck);
+    const engine = scenarioCheck && hasTutorCredentials(p.settings) ? "builtin" : resolveTutorEngine(p.settings.tutorEngine, hasDeck);
     const lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
-    const reason = tutorReason(st, lt);
+    const reason = scenarioCheck ? t("tutorScenarioReason") : tutorReason(st, lt);
     if (engine === "agent-deck") {
         if (btn) btn.disabled = true;
         try {
@@ -54,7 +55,9 @@ export async function openCardTutor(view, cardEl, st, btn) {
         }
         return;
     }
-    toggleInlineTutor(view, cardEl, st, reason);
+    const wasScenario = !!st.scenarioCheck;
+    if (scenarioCheck) st.scenarioCheck = true;
+    toggleInlineTutor(view, cardEl, st, reason, scenarioCheck ? t("scenarioKickoff") : "", { autoSendIfOpen: scenarioCheck && !wasScenario });
 }
 
 function extractCardFromReply(md) {
@@ -80,6 +83,7 @@ export function openTutorQueueChat(view, rowEl, item) {
     const st = (rowEl._tutorSt ||= {
         it: { file: item.file, line: item.line, text: item.summary, kind: "card", type: t("tutorLabel"), ctx: [] },
         revealed: true,
+        isTutorQueue: true,
         card: null,
         metaSrc: item.meta?.src || `${item.file.path}#L${item.line + 1}`,
         metaKey: item.meta?.key || "",
@@ -87,29 +91,62 @@ export function openTutorQueueChat(view, rowEl, item) {
     toggleInlineTutor(view, rowEl, st, item.meta?.reason || t("tutorLabel"));
 }
 
+export function openWildLapseTutor(view, rowEl, cand, matchedItem) {
+    if (!matchedItem) new Notice(t("lapseCardMissing"));
+    const it = matchedItem || { file: { path: cand.src || "Card Inbox" }, line: 0, text: cand.existingCardText || cand.text, kind: "card", type: t("tutorLabel"), ctx: [] };
+    const st = (rowEl._lapseTutorSt ||= {
+        it,
+        revealed: true,
+        isTutorQueue: !matchedItem,
+        card: null,
+        lapseContext: cand.text,
+        metaSrc: cand.existingCardRef || cand.src || "",
+        metaKey: cand.key || "",
+        onReplace: matchedItem
+            ? (nextText) => {
+                matchedItem.text = nextText;
+                matchedItem.end = matchedItem.line + nextText.split("\n").length - 1;
+                cand.existingCardText = nextText;
+            }
+            : null,
+    });
+    toggleInlineTutor(view, rowEl, st, t("wildLapseReason"), t("wildLapseKickoff"), { autoSendIfOpen: false });
+}
+
 function buildSystem(view, st) {
     const p = view.plugin, it = st.it;
     const ctx = (it.ctx || []).map((x) => x.text).join(" › ");
-    const pathLoc = `${it.file.path}#L${it.line + 1}` + (ctx ? ` (${ctx})` : "");
+    const baseLoc = st.metaSrc || `${it.file.path}#L${it.line + 1}`;
+    const pathLoc = baseLoc + (ctx ? ` (${ctx})` : "");
     return buildTutorSystemPrompt({
         langCode: lang(),
         revealed: !!st.revealed,
+        isTutorQueue: !!st.isTutorQueue,
         cardMdText: cardMd(it.text),
         pathLoc,
         typeLabel: it.type || (it.kind === "card" ? t("kCard") : t("kCloze")),
         lapses: Number(st.card?.lapses) || 0,
         leechThreshold: Math.max(0, Number(p.settings.leechThreshold) || 0),
+        interval: st.card?.interval ?? null,
+        queue: st.card?.queue ?? 2,
+        scenarioCheck: !!st.scenarioCheck,
+        lapseContext: st.lapseContext || "",
     });
 }
 
-function toggleInlineTutor(view, cardEl, st, reason) {
+function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { autoSendIfOpen = false } = {}) {
+    const p = view.plugin;
     if (st.tutorEl?.isConnected) {
+        if (autoSendIfOpen && promptOverride && hasTutorCredentials(p.settings) && !st.tutorSession?.busy && st.tutorSession?.messages?.length > 0) {
+            st.tutorEl.removeClass("is-hidden");
+            st.tutorSend?.(promptOverride);
+            return;
+        }
         const hide = !st.tutorEl.hasClass("is-hidden");
         st.tutorEl.toggleClass("is-hidden", hide);
         if (!hide) st.tutorEl.querySelector("textarea")?.focus();
         return;
     }
-    const p = view.plugin;
     const hasDeck = !!getTutorDelegator(p);
     const sess = (st.tutorSession ||= { messages: [], busy: false, error: "" });
     const drawer = cardEl.createDiv({ cls: "cw-tutor-drawer" });
@@ -155,7 +192,10 @@ function toggleInlineTutor(view, cardEl, st, reason) {
             rs.onclick = () => { if (!sess.busy) { sess.messages = []; sess.error = ""; renderBody(); startIfEmpty(); } };
         }
         const cl = hbtns.createEl("button", { text: "×", cls: "cw-btn-quiet", attr: { "aria-label": t("tutorCloseTip") } });
-        cl.onclick = () => drawer.addClass("is-hidden");
+        cl.onclick = () => {
+            drawer.addClass("is-hidden");
+            if (st.answered && st.deferredDone) { st.deferredDone = false; st.done?.(); }
+        };
 
         if (!ready) {
             const box = contentBox.createDiv({ cls: "cw-tutor-setup" });
@@ -190,7 +230,7 @@ function toggleInlineTutor(view, cardEl, st, reason) {
             if (m.role === "assistant") {
                 bindInternalLinks(view.app, bubble, st.it.file.path);
                 MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
-                if (hasInbox) {
+                if (hasInbox || !st.isTutorQueue) {
                     const saveBtn = bubble.createEl("button", { text: t("tutorSaveDraft"), cls: "cw-btn-quiet cw-tutor-save-btn" });
                     saveBtn.onclick = () => {
                         const old = bubble.querySelector(".cw-tutor-save");
@@ -203,16 +243,38 @@ function toggleInlineTutor(view, cardEl, st, reason) {
                         const snippet = m.content.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 140);
                         const baseMd = extractCardFromReply(m.content) || `- ${cleanStem} #ct/correction #card\n  - ${snippet}`;
                         ta.value = normalizeLlmDraft(baseMd, { src, key: st.metaKey || "" }, { coolIso: today, reasonLabel: "Tutor" });
-                        const commitBtn = box.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
-                        commitBtn.onclick = async () => {
-                            commitBtn.disabled = true;
-                            try {
-                                const res = await saveInboxDraft(p, ta.value, { dateIso: today });
-                                if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
-                                box.remove();
-                                undoNotice(t("harvestSaved", { p: res.path }), res.undo);
-                            } finally { if (commitBtn.isConnected) commitBtn.disabled = false; }
-                        };
+                        const sActs = box.createDiv({ cls: "cw-actions" });
+                        const setBusy = (busy) => sActs.querySelectorAll("button").forEach((b) => { if (b.isConnected) b.disabled = busy; });
+                        if (hasInbox) {
+                            const commitBtn = sActs.createEl("button", { text: t("harvestSave"), cls: st.isTutorQueue ? "mod-cta" : "" });
+                            commitBtn.onclick = async () => {
+                                setBusy(true);
+                                try {
+                                    const res = await saveInboxDraft(p, ta.value, { dateIso: today });
+                                    if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+                                    box.remove();
+                                    undoNotice(t("harvestSaved", { p: res.path }), res.undo);
+                                } finally { setBusy(false); }
+                            };
+                        }
+                        if (!st.isTutorQueue) {
+                            const repBtn = sActs.createEl("button", { text: t("replaceCardBtn"), cls: "mod-cta" });
+                            repBtn.onclick = async () => {
+                                setBusy(true);
+                                try {
+                                    const prevText = st.it.text;
+                                    const res = await replaceCardBlock(p, st.it, ta.value);
+                                    if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+                                    st.onReplace?.(res.text);
+                                    box.remove();
+                                    undoNotice(t("cardReplaced"), async () => {
+                                        const ok = await res.undo();
+                                        if (ok) st.onReplace?.(prevText);
+                                        return ok;
+                                    });
+                                } finally { setBusy(false); }
+                            };
+                        }
                     };
                 }
             } else {
@@ -272,16 +334,17 @@ function toggleInlineTutor(view, cardEl, st, reason) {
         sess.messages.push({ role: "user", content: text });
         runTurn();
     };
+    st.tutorSend = sendMessage;
 
     const retryLast = () => {
         if (sess.busy) return;
-        if (!sess.messages.length) sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
+        if (!sess.messages.length) sess.messages.push({ role: "user", content: promptOverride || t("tutorKickoff"), hidden: true });
         runTurn();
     };
 
     const startIfEmpty = () => {
         if (!hasTutorCredentials(p.settings) || sess.messages.length || sess.busy) return;
-        sess.messages.push({ role: "user", content: t("tutorKickoff"), hidden: true });
+        sess.messages.push({ role: "user", content: promptOverride || t("tutorKickoff"), hidden: true });
         runTurn();
     };
 

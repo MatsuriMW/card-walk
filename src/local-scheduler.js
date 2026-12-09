@@ -272,6 +272,35 @@ export class LocalScheduler {
         };
     }
 
+    async nudgeNoteDue(it) {
+        const now = Date.now(), tr = this.plugin.tracker, biz = tr.businessDay(now);
+        const day0 = tr.businessMoment(now).valueOf(), todayEnd = day0 + DAY_MS, snaps = [];
+        for (const sc of this.subCardsOf(it)) {
+            const rec = this.state.cards[sc.cardId];
+            if (!rec || rec.q === -1 || rec.q === 0) continue;
+            if (this.isDue(rec, now, todayEnd, biz) && rec.buriedDay !== biz) continue;
+            snaps.push([sc.cardId, rec.due, rec.buriedDay || "", rec.last || 0]);
+            rec.due = rec.q === 2 ? day0 : now;
+            delete rec.buriedDay;
+            rec.last = now;
+        }
+        if (!snaps.length) return { ok: false, count: 0, undo: async () => true };
+        this.scheduleSave();
+        return {
+            ok: true, count: snaps.length,
+            undo: async () => {
+                for (const [id, due, bDay, last] of snaps) {
+                    const cur = this.state.cards[id];
+                    if (!cur) continue;
+                    cur.due = due; cur.last = last;
+                    if (bDay) cur.buriedDay = bDay; else delete cur.buriedDay;
+                }
+                this.scheduleSave();
+                return true;
+            },
+        };
+    }
+
     async reviewDays() { return true; }
     getReviewDaysMap() { return this.state.byDay; }
     hasFreshPacingCache() { return !!(this.pacingCache && Date.now() - this.pacingCache.at < PACING_TTL_MS); }

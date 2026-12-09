@@ -85,6 +85,8 @@ export default [
             "src/card-meta.js",
             "src/card-text.js",
             "src/delta.js",
+            "src/delta-draft.js",
+            "src/delta-rules.js",
             "src/fsrs.js",
             "src/gamify.js",
             "src/i18n.js",
@@ -106,7 +108,7 @@ export default [
         },
     },
     {
-        files: ["test/**/*.mjs", "esbuild.config.mjs", "eslint.config.mjs"],
+        files: ["test/**/*.mjs", "scripts/**/*.mjs", "esbuild.config.mjs", "eslint.config.mjs"],
         languageOptions: {
             ecmaVersion: "latest",
             sourceType: "module",

@@ -64,7 +64,20 @@ test("buildTutorSystemPrompt switches spoiler guard by revealed state and locale
         leechThreshold: 4,
     });
     assert.match(pre, /严禁直接剧透答案/);
+    assert.doesNotMatch(pre, /反事实/);
     assert.match(pre, /5 次（水蛭卡）/);
+
+    const postZh = buildTutorSystemPrompt({
+        langCode: "zh",
+        revealed: true,
+        cardMdText: "- 为什么用 HSETNX？",
+        pathLoc: "Redis.md#L2",
+        typeLabel: "纠错",
+        lapses: 1,
+        leechThreshold: 4,
+    });
+    assert.match(postZh, /直觉类比/);
+    assert.match(postZh, /反事实/);
 
     const post = buildTutorSystemPrompt({
         langCode: "en",
@@ -75,8 +88,53 @@ test("buildTutorSystemPrompt switches spoiler guard by revealed state and locale
         lapses: 1,
         leechThreshold: 4,
     });
-    assert.match(post, /has revealed the answer/);
+    assert.match(post, /minimal contrast/);
+    assert.match(post, /counterfactual/);
     assert.doesNotMatch(post, /leech/);
+
+    const qZh = buildTutorSystemPrompt({
+        langCode: "zh",
+        revealed: true,
+        isTutorQueue: true,
+        cardMdText: "为什么需要背压？",
+        pathLoc: "日记/2026_12_08.md#L5",
+        typeLabel: "Tutor 追问",
+    });
+    assert.match(qZh, /Tutor 队列/);
+    assert.doesNotMatch(qZh, /已揭开答案/);
+
+    const qEn = buildTutorSystemPrompt({
+        langCode: "en",
+        revealed: true,
+        isTutorQueue: true,
+        cardMdText: "Why backpressure?",
+        pathLoc: "Journal.md#L5",
+        typeLabel: "Tutor check",
+    });
+    assert.match(qEn, /queued this concept/);
+    assert.doesNotMatch(qEn, /has revealed the answer/);
+
+    // Stage-aware prompt + scenarioCheck (never leaks when hidden) + wild lapse
+    const scPre = buildTutorSystemPrompt({
+        langCode: "zh", revealed: false, interval: 45, scenarioCheck: true,
+        cardMdText: "- ==幂等==的定义", pathLoc: "HTTP.md#L1",
+    });
+    assert.match(scPre, /扎根（间隔 45 天）/);
+    assert.match(scPre, /严禁剧透原卡答案/);
+
+    const scPost = buildTutorSystemPrompt({
+        langCode: "en", revealed: true, interval: 200, scenarioCheck: true,
+        cardMdText: "- Idempotent PUT vs PATCH", pathLoc: "HTTP.md#L1",
+    });
+    assert.match(scPost, /Evergreen \(200d interval\)/);
+    assert.match(scPost, /unseen practical scenario/);
+
+    const lapseP = buildTutorSystemPrompt({
+        langCode: "zh", revealed: true, interval: 30, lapseContext: "生产里 PUT 漏传字段被清空了为什么？",
+        cardMdText: "- PUT 是整体替换", pathLoc: "HTTP.md#L1",
+    });
+    assert.match(lapseP, /新提问语境（现实复发）/);
+    assert.match(lapseP, /可直接替换旧卡/);
 });
 
 test("buildTutorRequest and parseTutorResponse support openai, anthropic, and gemini", async () => {

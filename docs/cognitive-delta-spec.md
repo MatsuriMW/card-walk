@@ -1,6 +1,6 @@
 # Card Walk × Cognitive Delta：认知增量工作流与卡片分类 Spec
 
-- **状态**：V1a++、V1b、V2 核心闭环与独立 FSRS-6 排程（对齐 `fsrs-rs v6.6.2`）已实现；**初级端到端插件闭环**（`agent-deck.api.getRecentQuestions` `/btw` 旁问隔离与识别 → 插件内提问扫描与 `+15` 加权 → 在线制卡分流 → Tutor 对话断点回流 `Card Inbox`）已于 2026-12-09 补齐。
+- **状态**：V1a++、V1b、V2 核心闭环与独立 FSRS-6 排程（对齐 `fsrs-rs v6.6.2`）已实现；**完整端到端提问回收与内化闭环**（`agent-deck.api.getRecentQuestions` `/btw` 旁问隔离与 `+15` 加权 → `src/delta-draft.js` 拆分与 `prefilter.mjs` 统一复用 `src/delta.js` → `scripts/replay-delta.mjs` 离线反事实规则回放 → 缩进回答/块级 `privateLinks`/`_promoted.md` 防重扫 → 编辑器 `send-to-inbox`/`send-to-tutor` 与 Tutor 快捷录入 → 原地编辑/一步直进 → 按掌握阶段递进的 Socratic Tutor 与延迟退场、`^block-id` 保留式原位改卡）已于 2026-12-09 全部落地。
 - **与 `DESIGN.md` 的关系**：[DESIGN.md](../DESIGN.md) 记录双模式排程（AnkiConnect + 内置 FSRS-6）与 Upstash 同步设计；本文定义面向认知债务治理的分类契约、跨插件联动、候诊室分诊、独立排程规格、性能基线与演进规划。
 
 ---
@@ -60,20 +60,27 @@
 
 ```mermaid
 flowchart LR
-    SrcRaw["原始会话知识型追问\n(Antigravity · Claude · Codex USER_INPUT + AI回答)"] --> Delta["daily-delta Skill\n(Node ESM 预筛 + LLM 路由)"]
-    SrcDigest["日记知识提问\n(昨天的问题 · 手写问句 · 显式手标)"] --> Delta
+    SrcRaw["原始会话知识型追问\n(Antigravity · Claude · Codex USER_INPUT + AI回答)"] --> Delta["daily-delta / Card Walk 收割\n(共享 src/delta.js 预筛与分类)"]
+    SrcDigest["日记知识提问\n(昨天的问题 · 手写问句+缩进答 · 显式手标)"] --> Delta
     SrcMem["Dream 成品记忆\n(activeMemories 过滤后 lesson · pattern · refuted)"] --> Delta
-    VaultRef["库内参照\n(Concepts · 术语表 · 已有卡 · _dismissed.md)"] --> Delta
-    Delta -->|"临时细节 / 派活伪提问"| Drop["丢弃出学习流"]
+    VaultRef["库内参照\n(Concepts · 术语表 · 已有卡 · _dismissed · _promoted)"] --> Delta
+    Delta -->|"临时细节 / 派活伪提问 / 块级私密"| Drop["丢弃出学习流"]
     Delta -->|"单项目术语"| Gloss["Projects/project/术语表.md\n(reviseGlossary)"]
-    Delta -->|"原子知识 (每日 1-2 张)"| Inbox["Card Inbox/YYYY-MM-DD.md"]
-    Delta -->|"心智模型 / 高风险决策"| TutorQ["Card Inbox/Tutor Queue.md"]
-    Inbox -->|"冷静期后 Card Walk 审批"| Active["正式日记 / 笔记 → Anki 或内置 FSRS-6"]
+    Delta -->|"模板 / BYOK 制卡草稿"| Inbox["Card Inbox/YYYY-MM-DD.md"]
+    Delta -->|"一步直进 (promoteBlockDirect)"| Active["正式日记 / 笔记 → Anki 或内置 FSRS-6"]
+    Editor["编辑器选区 / 光标上下文\n(send-to-inbox · send-to-tutor)"] -->|"送入待审"| Inbox
+    Editor -->|"送入 Tutor + 顶部快捷新增"| TutorQ["Card Inbox/Tutor Queue.md"]
+    Delta -->|"心智模型 / 高风险决策"| TutorQ
+    Inbox -->|"冷静期后审批 / 原地编辑并收进"| Active
+    Inbox -->|"收进成功写 key"| PromotedLog["Card Inbox/_promoted.md\n(private: true)"]
     Inbox -->|"放过且含 key"| DismissLog["Card Inbox/_dismissed.md\n(private: true)"]
+    PromotedLog --> VaultRef
     DismissLog --> VaultRef
-    Active -->|"水蛭卡 / 难懂"| TutorQ
-    TutorQ -->|"复制 Prompt / 派发 Agent Deck"| Tutor["socratic-tutor Skill"]
-    Tutor -->|"仅答错断点回流"| Inbox
+    Active -->|"水蛭卡 / 回看卡 / 菜单入队"| TutorQ
+    Active -->|"刷卡 / 回看直接追问 (延迟退场)"| Tutor["Socratic Tutor\n(内置分阶段反事实 / Agent Deck)"]
+    TutorQ -->|"内联队列对话 (isTutorQueue) / 派发"| Tutor
+    Tutor -->|"答错断点存草稿回流"| Inbox
+    Tutor -->|"一键替换原卡 (replaceCardBlock)"| Active
 ```
 
 ---
@@ -82,7 +89,7 @@ flowchart LR
 
 ### 4.1 目录隔离与标准格式
 - 将 `Card Inbox` 加入 Flashcards `syncScope.excludedFolders`（建议同步加入 Agent Deck `delegate.excludedDirs`；**不要**加到 Card Walk `excludeFolders`）。
-- 每日候选：`Card Inbox/YYYY-MM-DD.md`；Tutor 队列：扫描 `inboxFolder` 下非 `_` 开头 `.md` 中所有未勾选 `- [ ] ... #ct/tutor`（推荐 `Card Inbox/Tutor Queue.md`）；拒绝日志：`Card Inbox/_dismissed.md`。
+- 每日候选：`Card Inbox/YYYY-MM-DD.md`；Tutor 队列：扫描 `inboxFolder` 下非 `_` 开头 `.md` 中所有未勾选 `- [ ] ... #ct/tutor`（推荐 `Card Inbox/Tutor Queue.md`）；拒绝日志：`Card Inbox/_dismissed.md`；**已收进日志**：`Card Inbox/_promoted.md`（frontmatter `private: true`，行格式 `- YYYY-MM-DD \`<key>\` [[主题]] · <src>`，无双链/出处时省略对应段；因 `_` 前缀被 `pool.inbox` 跳过，并在 `harvest.js`、`prefilter.mjs` 与 `replay-delta.mjs` 中阻止刚收进的问题在同一时间窗内被重复扫回）。
 
 ```markdown
 - [[HTTP]] 幂等与安全的核心区别： #ct/contrast <!-- cw:src=日记/2026_12_07.md#L42;seen=2;cool=2026-12-08;reason=跨项目 · ❓追问;key=a1b2c3 -->
@@ -134,6 +141,7 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 - `vaultFind(vault, q, { fulltext: false })` 返回 `{ query, engine, totalMatches, omittedCount, items }`，预筛查重关闭 `fulltext` 避免冷建索引开销。
 - 项目术语追加调 `reviseGlossary(raw, { term, before: "", definition, source })`，天然跳过 `private: true` 且永不覆盖人工定义。
 - 识别 `src/dream-entries.js` `collectLearningProposals()` 约定的前缀：`术语更正：X = Y`、`验收通过 / 验证通过 / 已实测：...`。
+- **共享 `card-walk/src/delta.js`（消除双份正则/哈希漂移）**：`daily-delta/scripts/prefilter.mjs` 通过 `--card-walk <path>`（默认 `$CARD_WALK_DIR` 或 `~/claude/card-walk`）动态导入 `<card-walk>/src/delta.js`，与 Card Walk 插件共用 `deltaKey`、`classifyQuestion`、`extractJournalCandidates`、`parseBtwInput`、`stripPrefixes`、`parseDismissedKeys` 及核心正则，保证两端生成的去重 `key` 逐字节一致。
 
 ### 5.2 多源发现与四方隔离矩阵
 实测显示日记里 `🤖 第N轮` 主要记录派活流水账，真正体现盲区的「XX 是什么 / 改前改后有什么变化 / 我没看懂」多留在原始会话与 `daily-question-digest` 生成的「昨天的问题」块中。因此上游主输入聚焦**用户知识型提问**，不再让普通 `🤖 第N轮` 靠工具词共现触发刷屏；同时需兼容 `daily-question-digest`（每晚 `23:50` 挪走当天单行问句、次日顶部生成 `- 昨天的问题｜[[等待尝试]] · 来自 [[YYYY_MM_DD]]`）。
@@ -148,10 +156,11 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 | `Projects/<p>/术语表.md` | 不扫描 | 注入派活上下文 | 不扫描 | 查重 + `reviseGlossary()` |
 | `Card Inbox/*.md` | **`excludedFolders` 排除** | 建议 `delegate.excludedDirs` | **扫入 `pool.inbox` / Tutor** | 写草稿 + 读现存 `key=` 去重 |
 | `Card Inbox/_dismissed.md` | 随目录排除 | **`private: true` 硬隔离** | 点「放过」时追加 `key` | 读入并跳过已拒绝 `key` |
+| `Card Inbox/_promoted.md` | 随目录排除 | **`private: true` 硬隔离** | 收进/直进时追加 `key`，扫描跳过 | 读入并跳过已收进 `key`（`skippedPromoted`） |
 
 ### 5.3 两阶段流程与跨进程状态
-- **状态分离**：`daily-delta` 扫描游标存库外 `$XDG_STATE_HOME/daily-delta/watermark.json`（回退 `~/.local/state/daily-delta/watermark.json`，支持 `--state`）；人机共享拒绝集写 `Card Inbox/_dismissed.md`（`- YYYY-MM-DD \`<key>\` [[主题]]`，超 90 天自动修剪）。
-- **第一步（Pure-Node 预筛 + `--dry-run`）**：跳过 `private: true`、脱敏密钥，采用 `buildFastNoteFinder` 单次建索引 + JSONL 关键词预筛后 `JSON.parse`（`--days 1` 约 `0.43s`、`--days 7` 约 `0.73s`，较初版提速 6×–7×），截断至 **Top 25 条且 `<= 24,000` 字符**，并采用**分桶配额**（`P0` + `P1` 占最多 `25 - dreamQuota` 席，`P2` `--dream-quota` 默认 `3` 席、独立回溯 `>= 14` 天避免被饿死）：
+- **状态分离**：`daily-delta` 扫描游标存库外 `$XDG_STATE_HOME/daily-delta/watermark.json`（回退 `~/.local/state/daily-delta/watermark.json`，支持 `--state`）；人机共享去重集写 `Card Inbox/_dismissed.md`（`- YYYY-MM-DD \`<key>\` [[主题]]`，超 90 天自动修剪）与 `Card Inbox/_promoted.md`（均设 `private: true`，`prefilter.mjs` 分别计数并跳过，防止刚收进或已放过的内容在同窗重复扫出）。
+- **第一步（Pure-Node 预筛 + `--dry-run`）**：跳过 `private: true`、脱敏密钥，直接复用 `src/delta.js` 的规则与 `deltaKey`，采用 `buildFastNoteFinder` 单次建索引 + JSONL 关键词预筛后 `JSON.parse`（`--days 1` 约 `0.43s`、`--days 7` 约 `0.73s`，较初版提速 6×–7×），截断至 **Top 25 条且 `<= 24,000` 字符**，并采用**分桶配额**（`P0` + `P1` 占最多 `25 - dreamQuota` 席，`P2` `--dream-quota` 默认 `3` 席、独立回溯 `>= 14` 天避免被饿死）：
   - `P0`：概念提问（`是什么` / `什么意思` / `解释一下`）、困惑追问（`没看懂` / `换个说法`）、`昨天的问题` 块、显式手标（`术语更正` / `验收通过` / `Pin` / `❓`）、`verdict === "refuted"` 记忆。
   - `P1`：辨析追问（`为什么` / `有什么区别` / `改之前和改之后`）、假设校验（`还有人用吗` / `原以为`）、`✍️ 答：`；显式过滤派活/状态确认伪提问（如 `装好了吗` / `怎么改呢` / `有改动吗`）、日记引用草稿里的反问句，以及 `TRANSCRIPT_CRITIQUE_RE` 命中的长篇审稿/改稿提示（超 80 字符且前 60 字符无概念追问）。
   - `P2` & 分侧机制：`classifyDreamSide()` 严格分离 AI 侧规则与人脑侧 `lesson` / `pattern` 候选；`CONCEPT_HINT_RE` 放宽至问号前最多 40 字符，避免长词/连字符概念被截断。
@@ -172,6 +181,7 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 ```
 
 - **第二步（LLM 路由约束）**：严格 4 桶分流；命中 `hasCard` 时附带 `existingCardRef`（`<relpath>#L<line>`，覆盖主库与 `Card Inbox`）并跳过重复造卡；**SRS 每日硬上限 1–2 张/天（每周 `<= 10` 张）**（对齐 `reviewGoal = 20` 与 90% 留存率稳态 `7N–10N`）；Tutor 队列达 **7 条软上限**先替换旧项；对比表拆成 1–2 个核心差异小卡；写入后跑 `verify.sh`。
+- **离线反事实规则对比回放（`scripts/replay-delta.mjs`）**：导出 `collectReplay()` 与 `diffReplay()`，离线读取历史日记、`btwFeed` 与 `Card Inbox` 现存标签（`promoted` / `dismissed` / `pending` / `unlabeled`），支持 `--vault`、`--journal-dir`、`--inbox`、`--days`、`--end`、`--private-links`、`--include-ai-rounds`、`--btw-feed`、`--max`、`--out`、`--compare`、`--json`；在调整预筛正则或分数阈值前后对比生成 `+added / -removed / ~changed` 差异与回归告警（`removedPromoted` / `addedDismissed`），不触发任何写入或 LLM 调用。
 
 ---
 
@@ -193,11 +203,12 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 | `leechThreshold` | `number` | `4` | 水蛭卡触发阈值（`lapses >= N`）；`0` = 关闭 |
 | `pausedSubjects` | `string[]` | `[]` | 休眠学科列表（主抽卡队列跳过，仍可点芯片单独查看） |
 
-#### 6.1b 排程与独立 FSRS-6 设置（10 项）
+#### 6.1b 排程与独立 FSRS-6 设置（11 项）
 
 | 设置键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `schedulerMode` | `string` | `"anki"` | 排程方式：`"anki"`（AnkiConnect）或 `"local"`（内置 FSRS-6 独立运行） |
+| `schedulerMode` | `string` | `"local"` | 排程方式：`"local"`（内置 FSRS-6 独立运行，开箱默认）或 `"anki"`（AnkiConnect） |
+| `ankiPrompt` | `string` | `""` | 首次切换或探测 AnkiConnect / 本地模式引导提示状态 |
 | `fsrsRetention` | `number` | `0.9` | 目标记忆保留率（限定 `[0.7, 0.97]`） |
 | `fsrsMaxInterval` | `number` | `36500` | 最大复习间隔（天） |
 | `fsrsLearnSteps` | `string` | `"1m, 10m"` | 新卡学习步长（支持 `s/m/h/d`；留空或单步时 Good 直接毕业） |
@@ -208,16 +219,16 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 | `fsrsBurySiblings` | `boolean` | `false` | 作答同笔记某张子卡后，自动将未暂停兄弟卡搁置到明天 |
 | `fsrsFuzz` | `boolean` | `true` | 开启负载均衡随机扰动（Fuzz） |
 
-### 6.2 分层架构（36 个 `src/*.js` 模块，全部 `<= 450` 行）与核心能力
+### 6.2 分层架构（37 个 `src/*.js` 模块，全部 `<= 450` 行）与核心能力
 - **严格分层（`test/arch.test.mjs` 强制校验无环、零 Node/Electron API、双语对称且无未用键）**：
-  - **L0 纯逻辑**（9）：`constants.js`、`utils.js`、`card-meta.js`、`card-text.js`、`delta.js`、`fsrs.js`、`gamify.js`、`i18n.js`、`subjects.js`。
+  - **L0 纯逻辑**（10）：`constants.js`、`utils.js`、`card-meta.js`、`card-text.js`、`delta.js`、`delta-draft.js`、`fsrs.js`、`gamify.js`、`i18n.js`、`subjects.js`。
   - **L1 服务层**（10）：`anki.js`、`harvest.js`、`inbox.js`、`local-scheduler.js`、`pool.js`、`relay.js`、`scheduler.js`、`tracker.js`、`tutor-llm.js`、`vault-edit.js`。
   - **L2 视图与交互**（16）：`audio-fx.js`、`dom.js`、`focus.js`、`fx.js`、`gamepad.js`、`gamify-ui.js`、`harvest-view.js`、`interlude.js`、`settings.js`、`swipe.js`、`sync-panel.js`、`triage-view.js`、`tutor-chat.js`、`ui-shared.js`、`view.js`、`walk-card.js`。
   - **L3 入口**（1）：`main.js`。
 1. **卡型识别、清洗与不越界加权**：在 `src/card-text.js` 的 `cardText()`、`plain()` 与 `src/pool.js` 的 `ctxOf()` 统一剥离 `#ct/*` 与 `<!-- cw:... -->`（避免英文标签拉高 `isLang()` `latin > cjk` 误判，保住 `ctxMd()` 与 `SubjectIndex` 历史哈希不变）。`walkPool()` 沿 `chain()` 继承母块标签（自身优先、同行按 `cardTypes` 取首项），`walk-card.js` 正文渲染隐去标签并展示角标。`triage-view.js` 增补卡型筛选 chip；`drawWeigher()` 对 `typeBoost` 放开下限至 `0.1`；`due` 始终排在 `new` 前，仅调各自内部顺序（队列切片至 `reviewGoal`，故 `due >= reviewGoal` 时天然不混新卡）。
-2. **多源提问收割与 `/btw` 加权（`delta.js` + `harvest.js` + `harvest-view.js`）**：待审页签顶部提供 `1d/3d/7d` 扫描与 `harvest-delta` 命令，优先调用可选接口 `agent-deck.api.getRecentQuestions({ days, includeBtw: true })`（识别 Antigravity 旁问 fork、Claude `<command-name>/btw</command-name>` / `history.jsonl`、DSH `dsh-btw` 及行内 `/btw`，且单开 `/btw` 设 `isSideQuestion: true` 不混入常规会话），未装 Agent Deck 时回退解析日记摘要、手写问句、`🤖` 轮次与 Dream 记忆。`/btw` 享 `BTW_WEIGHT_BONUS = 15` 提权（`95`/`75`/`60` 对应概念/辨析假设/非寒暄纯 `/btw`），支持插件内生成 Q&A/挖空草稿（`#ct/*` 在 `#card` 前）、转 Tutor 队列、一键「放过」或批量复制 Prompt。
-3. **候诊室（`pool.inbox`）**：`walkPool()` **先判 `isInbox()` 再判 `excludeFolders`**，跳过 `_*.md`。UI 按**顶格块**预览搬移（标 `含 N 张卡 · M 个空`），同时保留单卡切片 `cards` 供 `verify.sh` 逐卡检漏，防止子项互报露题；`buildSnapshot()` 不含 `pool.inbox`。共用 `vault-edit.js` 原子块读写/撤销与 `businessDay(ts)` 判定；停放超 `14` 天折叠进「放凉了（N）」可展开预览与逐卡处置，或一键「全部放过」；无双链淡标 `无双链关联`。提供**收进 / 放过 / 转 Tutor / 延后 1 天**与右键**保留纯文字**；溯源支持 `<client>:<sid>#<loc>`（调 `agent-deck.api.openSession`）与块号/行号（失配则打开文件顶部轻提示）。
-4. **Tutor 队列、内联追问与交互隔离**：扫描 `inboxFolder` 非 `_` 开头文件未勾选 `- [ ] ... #ct/tutor`，支持「派发 Tutor」（探测 `agent-deck.api.delegate({ file, line, newSession: true, promptSuffix, explicitVault: true })`，桌面端未装或失败自动降级复制 Prompt 到剪贴板）、内置 Socratic Tutor 对话（`openTutorQueueChat`）并在助手断点回复上一键「存草稿」写回 `Card Inbox/YYYY-MM-DD.md`，以及勾选 `[x]`。`待审` / `Tutor` 内不触发 `goalTick()` 与 `reviewLog`，禁用聚焦 `◎` 与 `1–4` 快捷键（`onKey()`）；重载时若目标 tab 为空或未开启则回退 `main`。
+2. **多源提问收割、`/btw` 加权与随时录入（`delta.js` + `delta-draft.js` + `harvest.js` + `harvest-view.js`）**：待审页签顶部提供 `1d/3d/7d` 扫描与 `harvest-delta` 命令，同时在编辑器提供 `send-to-inbox`（将选区/当前行含缩进子块直接送入候诊室）与 `send-to-tutor`（送入 Tutor 队列并自动打开追问）；优先调用 `agent-deck.api.getRecentQuestions({ days, includeBtw: true })`（识别 Antigravity 旁问 fork、Claude `<command-name>/btw</command-name>` / `history.jsonl`、DSH `dsh-btw` 及行内 `/btw`，且单开 `/btw` 设 `isSideQuestion: true` 不混入常规会话），未装 Agent Deck 时回退解析日记摘要、手写问句、`🤖` 轮次与 Dream 记忆。日记提取通过 `BTW_LOG_RE` 自动跳过 `💡 旁问：` / `💡 Side Q:` 归档行（保留用户手写 `💡`），采集手写问句与显式手标下的缩进回答作为上下文，对日记内 `privateLinks` 改为块级过滤，并读取 `_promoted.md` 与 `_dismissed.md` 避免同窗重复扫回。`/btw` 享 `BTW_WEIGHT_BONUS = 15` 提权（`95`/`75`/`60` 对应概念/辨析假设/非寒暄纯 `/btw`），`delta-draft.js` 负责模板/BYOK 制卡草稿构造与归一化，收割编辑器支持一步 **「直接收进」**（`promoteBlockDirect`）、进候诊室、转 Tutor 队列、一键「放过」或批量复制 Prompt，离线策略调整可用 `scripts/replay-delta.mjs` 复现对照。
+3. **候诊室（`pool.inbox`）**：`walkPool()` **先判 `isInbox()` 再判 `excludeFolders`**，跳过 `_*.md`。UI 按**顶格块**预览搬移（标 `含 N 张卡 · M 个空`），同时保留单卡切片 `cards` 供 `verify.sh` 逐卡检漏，防止子项互报露题；`buildSnapshot()` 不含 `pool.inbox`。共用 `vault-edit.js` 原子块读写/撤销与 `businessDay(ts)` 判定；停放超 `14` 天折叠进「放凉了（N）」可展开预览与逐卡处置，或一键「全部放过」；无双链淡标 `无双链关联`。提供**收进（同步写入 `_promoted.md`）/ 原地编辑与「保存并收进」（`editDraft`，原子回滚 + 合并撤销）/ 放过 / 转 Tutor / 延后 1 天**与右键**保留纯文字**；溯源支持 `<client>:<sid>#<loc>`（调 `agent-deck.api.openSession`）与块号/行号（失配则打开文件顶部轻提示）。
+4. **Tutor 队列、内联追问与交互隔离**：扫描 `inboxFolder` 非 `_` 开头文件未勾选 `- [ ] ... #ct/tutor`，Tutor 页签顶部提供快捷新增栏（提交即入队并自动展开内联追问），刷卡右键菜单、水蛭条与回看（`prev`）卡片均支持「加入 Tutor 队列」（`queueTutorItem`）。支持「派发 Tutor」（探测 `agent-deck.api.delegate({ file, line, newSession: true, promptSuffix, explicitVault: true })`，未装或失败自动降级复制 Prompt 到剪贴板）与内置 Socratic Tutor 对话（`tutor-llm.js` + `tutor-chat.js`）：队列项启用独立 `isTutorQueue` 系统提示词分支并保留原始 `metaSrc` 路径，正式卡揭开后按**掌握阶段递进**（先直觉/最小对比 → 基础稳固后再给边界与反事实推演）；内联抽屉开启期间作答触发 `deferredDone` 延迟退场不打断对话；正式卡回复支持一键 **「替换原卡」**（`replaceCardBlock`，剥离 `<!-- cw:... -->` 同时保留行首/末行 `^block-id`，保护 Anki `nid` 与本地 FSRS `noteKey`，实时刷新 DOM 并支持 10 秒撤销），队列回复保留一键「存草稿」写回 `Card Inbox/YYYY-MM-DD.md` 及勾选 `[x]`。`待审` / `Tutor` 内不触发 `goalTick()` 与 `reviewLog`，禁用聚焦 `◎` 与 `1–4` 快捷键（`onKey()`）；重载时若目标 tab 为空或未开启则回退 `main`。
 5. **温和退卡 & 水蛭卡回炉**：揭开后操作行放低存在感退卡图标。`uncard()` 同步剥离 `#ct/*`，桌面 Anki 模式先查原本 `queue !== -1` 的卡片再调 `suspend`，撤销仅恢复该批 ID；内置 FSRS 模式同享选择性暂停，并支持 `buryCard()`「今天先搁置」。`walk-card.js` `refill()` 复用 `scheduler.inspectItem()` 拉取的 `lapses`：达 `leechThreshold` 时提示 `已忘 N 次`，提供「派发/复制给 Tutor」、「先暂停」（仅暂停当前 `st.card.cardId`）与「不再制卡」。
 6. **学科休眠与无偏稳态估算**：`pausedSubjects` 在设置中按学科开关；主抽卡「全部」队列跳过休眠学科，同时保留学科芯片（带 `⏸` 标记）可单独浏览；不改动 Anki 自身暂停状态。`recentAddedCount` 双模式等价（Anki 模式每 10 分钟缓存 `findCards("added:14")` ∩ `nidOf()`；本地 FSRS 模式按 `added` ISO 日期 / `it.at` 统计），`renderPacingSlot()` 异步惰性渲染不阻塞主面板，仅 `(count / 14) * 8 > reviewGoal` 时轻提示。
 
@@ -262,12 +273,12 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 | **V1a / V1a++（上游）** | 已落地并验证：人脑侧认知提问与 Dream AI 侧记忆（`ai-memory-review`）彻底分离 | `Cognitive Delta v1` 契约；`Card Inbox` 目录隔离；`daily-delta` Skill（三端原始会话追问 + `昨天的问题` + 显式手标 + Dream 3 席保底 + `classifyDreamSide` AI/人脑分侧）；`vault-flashcard` `--draft` 与 `verify.sh` | 试跑 7 天：噪音可控、日均 `<= 1–2` 张（每周 `<= 10` 张） |
 | **V1b（插件侧 V1b-1 + 轻量 V1b-2）** | 已实现并验证：`card-walk` 完整 SRS + 候诊室审批 + 水蛭/Tutor 联动（commit `6f6bc83`） | `src/card-meta.js`、`src/inbox.js`、`src/sync-panel.js`、`src/triage-view.js` 与 `pool/anki/view/settings/i18n` 升级（`#ct/*` & `cw:` 清洗、`pool.inbox` 隔离、卡型加权、水蛭提示、选择性暂停、稳态估算、待审与 Tutor 队列交互隔离） | `npm run check`（50/50 通过）、`oxlint` 0 报错、`redact.py --check` 通过、实库 E2E 零泄露零报错 |
 | **V2（双向闭环 + 独立 FSRS-6 + 深度优化）** | 已实现并对齐 Anki `26.9.4`（commits `6e09ba0`、`476f913`）：免复制派发 Tutor、旧卡定位、跨端水蛭同步、统一排程层与完整 FSRS-6 Parity | `SchedulerRouter`、`fsrs.js`、`local-scheduler.js`、`vault-edit.js`、`ui-shared.js`、`walk-card.js`（`fsrs-rs v6.6.2` 公式对齐、换日线 `dayDiff`、负载均衡 Fuzz/Easy Days、兄弟卡掩埋、学科权重、精确 Anki 导入、`revlog.csv` 导出）、`agent-deck.api.delegate` 派发、`cw:snap.lapses`、`pausedSubjects` | `npm run check`（**74/74** 通过）、`oxlint` 0 告警（41 文件）、`redact.py --check` 0 报错、`main.js` `219.6kb`、双模式实库验证零报错 |
-| **V3（公开生态）** | 脱离个人库的社区工具链与公开商店文档更新 | 更新 `README.md` / `README.zh-CN.md` 展示独立 FSRS-6 与认知增量；通用接入模板与温和认知体检 | 不装 Agent Deck 或 Anki 也可 5 分钟上手 |
+| **V3（公开生态 + 端到端闭环，已落地）** | 脱离个人库的社区文档与完整「提问捕捉 → 候诊分流 → SRS ↔ 分阶段 Tutor → 原位改卡/回流」闭环 | 同步 `README.md` / `README.zh-CN.md` 展示独立 FSRS-6 与认知增量；统一 `src/delta.js` + `src/delta-draft.js` 与 `prefilter.mjs`；`scripts/replay-delta.mjs` 离线规则对比回放；`_promoted.md`、块级 `privateLinks`、缩进回答、`send-to-inbox`/`send-to-tutor`、原地编辑与一步直进、分阶段反事实 Tutor 与 `replaceCardBlock` | `npm run check`（**125/125**，18 套件）、`oxlint` 0 告警（60 文件）、`redact.py --check` 0 报错、`main.js` `429.8kb`，不装 Agent Deck 或 Anki 也可独立闭环 |
 
 - **已知上游限制**：
   - `agent-deck/src/dream-evidence.js` 的 `projectFromLine()` 先剥时间戳再剥 `🤖`，会漏提 `🤖 04:16-08:08 **[[proj]] ->**`（V1 不改 `agent-deck/src/`，后续修该文件时一并处理）。
 - **交付与模块边界（零改 `agent-deck/src/` 与 `flashcards-obsidian/main.js`）**：
-  - V1a / V1a+：`flashcards-obsidian/data.json` & `agent-deck/data.json`（排除目录）、`skills/vault/daily-delta/{SKILL.md,scripts/prefilter.mjs}`、`skills/vault/vault-flashcard/{SKILL.md,scripts/place.py,scripts/verify.sh}`。
-  - V1b–V2：`card-walk/{src/*.js,styles.css,test/*.test.mjs}`（正本修改后 `npm run check` & `npm run build:sync` / `./sync.sh` 同步）、`skills/learn/socratic-tutor/SKILL.md`。
+  - V1a / V1a+：`flashcards-obsidian/data.json` & `agent-deck/data.json`（排除目录）、`skills/vault/daily-delta/{SKILL.md,scripts/prefilter.mjs}`（已统一导入 `card-walk/src/delta.js`）、`skills/vault/vault-flashcard/{SKILL.md,scripts/place.py,scripts/verify.sh}`。
+  - V1b–V3：`card-walk/{src/*.js,styles.css,scripts/replay-delta.mjs,test/*.test.mjs}`（正本修改后 `npm run check` & `npm run build:sync` / `./sync.sh` 同步）、`skills/learn/socratic-tutor/SKILL.md`。
 - **长期非目标**：Card Walk 不内嵌梯度下降训练器、永不静默直入主牌组、不自造语法、不回标存量旧卡、不做焦虑评分。
-- **标准验证门禁**：`npm run check`（ESLint + Node 单测 74/74 + `esbuild` + `node --check main.js`）→ `/opt/homebrew/bin/oxlint src test esbuild.config.mjs eslint.config.mjs` → `python3 ~/claude/obsidian-plugins/redact.py . --check` → `npm run build:sync` + `obsidian vault=<vault> dev:errors`。
+- **标准验证门禁**：`npm run check`（ESLint + Node 单测 125/125 + `esbuild` + `node --check main.js`）→ `/opt/homebrew/bin/oxlint src test scripts esbuild.config.mjs eslint.config.mjs`（60 文件 0 告警）→ `python3 ~/claude/obsidian-plugins/redact.py . --check` → `npm run build:sync` + `obsidian vault=<vault> dev:errors`。

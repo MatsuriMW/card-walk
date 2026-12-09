@@ -1,5 +1,8 @@
 import { shiftIsoDay, stripCognitiveMarks } from "./card-meta.js";
 import {
+    buildConsolidatePrompt,
+    buildCustomRuleSet,
+    buildDeepDeltaPrompt,
     buildDeltaCardPrompt,
     buildTutorQueueLine,
     classifyQuestion,
@@ -8,6 +11,7 @@ import {
     normalizeLlmDraft,
     parseDismissedKeys,
     parseDreamMemoryCandidate,
+    parseMultiDraftReply,
     parsePendingKeys,
     rankAndDedupeCandidates,
     redactText,
@@ -63,8 +67,10 @@ export function parseBtwFeed(raw, { startDate = "", endDate = "" } = {}) {
     });
 }
 
-function pushTranscriptQuestion(rawItems, r, endDate, fallbackPrefix = "agent") {
-    const cls = classifyQuestion(r?.ask, { mode: "transcript", isBtw: !!r?.isBtw, isSideQuestion: !!r?.isSideQuestion });
+export const getCustomRuleSet = (settings) => buildCustomRuleSet(settings?.deltaCustomTriggers, settings?.deltaCustomIgnore);
+
+function pushTranscriptQuestion(rawItems, r, endDate, fallbackPrefix = "agent", customRules = null) {
+    const cls = classifyQuestion(r?.ask, { mode: "transcript", isBtw: !!r?.isBtw, isSideQuestion: !!r?.isSideQuestion, customRules });
     if (!cls) return;
     const src = String(r.src || `${r.client || r.agent || fallbackPrefix}:${r.sid || "s"}#R${r.round || 1}`);
     rawItems.push({
@@ -91,6 +97,7 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
     const priv = plugin.poolService.privateRe();
 
     const dismissedKeys = new Set();
+    const promotedKeys = new Set();
     const pendingKeys = new Set();
     const files = vault.getMarkdownFiles();
     if (inboxDir) {
@@ -98,13 +105,17 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
         if (dismissedFile) {
             for (const k of parseDismissedKeys(await vault.cachedRead(dismissedFile))) dismissedKeys.add(k);
         }
+        const promotedFile = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
+        if (promotedFile) {
+            for (const k of parseDismissedKeys(await vault.cachedRead(promotedFile))) promotedKeys.add(k);
+        }
         for (const f of files) {
             if (!f.path.startsWith(inboxDir + "/") || f.basename.startsWith("_")) continue;
             for (const k of parsePendingKeys(await vault.cachedRead(f))) pendingKeys.add(k);
         }
     }
 
-    const rawItems = [];
+    const rawItems = [], customRules = getCustomRuleSet(plugin.settings);
     let usedAgentDeck = false;
     const getQuestions = getAgentDeckQuestionsApi(plugin);
     if (getQuestions) {
@@ -113,7 +124,7 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
             const qList = await getQuestions({ days, includeBtw: true, limit: qLimit });
             if (Array.isArray(qList)) {
                 usedAgentDeck = true;
-                for (const r of qList) pushTranscriptQuestion(rawItems, r, endDate);
+                for (const r of qList) pushTranscriptQuestion(rawItems, r, endDate, "agent", customRules);
             }
         } catch { usedAgentDeck = false; }
     }
@@ -126,7 +137,7 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
             if (!feedFile) continue;
             const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
             if (feedRows.length) usedBtwFeed = true;
-            for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate);
+            for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
         }
     }
     const isDreamFile = (fp) => memDirs.some((d) => fp.startsWith(d + "/"));
@@ -146,12 +157,11 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
         const fIso = jd.format("YYYY-MM-DD");
         if (fIso < startDate || fIso > maxJournalDate) continue;
         const raw = await vault.cachedRead(f);
-        if (priv && priv.test(raw)) continue;
-        rawItems.push(...extractJournalCandidates(f.path, raw, fIso, { startDate, endDate, includeAiRounds: !usedAgentDeck }));
+        rawItems.push(...extractJournalCandidates(f.path, raw, fIso, { startDate, endDate, includeAiRounds: !usedAgentDeck, privateRe: priv, customRules }));
     }
 
     const existingCards = allCards(await plugin.poolService.walk());
-    const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, existingCards, maxCandidates, dreamQuota });
+    const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, existingCards, maxCandidates, dreamQuota });
     const btwCount = ranked.candidates.filter((c) => c.isBtw).length;
     return {
         startDate, endDate, days, usedAgentDeck, usedBtwFeed,
@@ -232,4 +242,23 @@ export async function generateDraftWithLlm(plugin, cand, { langCode = "zh", cool
         : "You are a precise SRS flashcard assistant. Output ONLY 1 plain Markdown list card for Obsidian (no code fences), keep #ct/* before #card, and preserve the trailing cw HTML comment on line 1.";
     const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
     return normalizeLlmDraft(reply, cand, { coolIso, reasonLabel });
+}
+
+export async function extractDeepDeltaWithLlm(plugin, pastedText, { langCode = "zh", coolIso = "" } = {}) {
+    const inboxFolder = trimSlashes(plugin.settings.inboxFolder || "") || "Card Inbox";
+    const prompt = buildDeepDeltaPrompt(redactText(pastedText, 12000), { langCode, coolIso, inboxFolder });
+    const sys = langCode === "zh"
+        ? "你是高信噪比认知增量提炼助手，只抽取信念反转、品味取舍与验收红线卡片，宁缺毋滥，不要代码块。"
+        : "You are a high-signal Cognitive Delta extractor. Output only high-Alpha belief reversals, taste rules, and review redlines as Obsidian list cards without code fences.";
+    const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
+    return parseMultiDraftReply(reply, { src: "paste", coolIso, reasonLabel: langCode === "zh" ? "AI深挖" : "AI mine" });
+}
+
+export async function consolidateWithLlm(plugin, blocks, { langCode = "zh", coolIso = "" } = {}) {
+    const prompt = buildConsolidatePrompt(blocks, { langCode, coolIso });
+    const sys = langCode === "zh"
+        ? "你是知识压缩助手，把多张碎片卡片合并成 1 张高层次原则/辨析/验收卡片（纯 Markdown，无代码块，#ct/* 在 #card 前）。"
+        : "You condense multiple granular flashcards into 1 higher-level principle/contrast/check Obsidian card (plain Markdown, no fences, #ct/* before #card).";
+    const reply = await callTutorLlm(plugin.settings, sys, [{ role: "user", content: prompt }]);
+    return normalizeLlmDraft(reply, { src: "", seen: 1, key: deltaKey(`merge\n${(blocks || []).join("\n").slice(0, 400)}`) }, { coolIso, reasonLabel: langCode === "zh" ? "多卡合并" : "Consolidated" });
 }
