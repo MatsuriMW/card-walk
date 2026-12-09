@@ -111,11 +111,14 @@ export function stripCognitiveMarks(text) {
 
 export const isTutorQueueLine = (line) => /^\s*-\s+\[\s\]\s+.*(?:^|\s)#ct\/tutor(?![\w-])/i.test(String(line || ""));
 
+const SESSION_SRC_RE = /^(agy|antigravity|claude|codex|dsh|workbuddy|opencode|qoder|hermes|minimax|qwenwork|teleagent|cursor|trae|grokbot|t3code|cindy|orca|muse|kimicode|doubaowork|gemini|chatcut):([^#]+)(?:#(.+))?$/i;
+
 export function parseSrcRef(src) {
     const s = String(src || "").trim();
     if (!s) return null;
-    if (/^(agy|claude|codex|cursor|gemini):([^#]+)(?:#(.+))?$/i.test(s)) {
-        return { kind: "session", raw: s };
+    const sm = s.match(SESSION_SRC_RE);
+    if (sm) {
+        return { kind: "session", client: sm[1].toLowerCase(), sid: sm[2], loc: sm[3] || "", raw: s };
     }
     const blockMatch = s.match(/^(.+?)#\^([\w-]+)$/);
     if (blockMatch) {

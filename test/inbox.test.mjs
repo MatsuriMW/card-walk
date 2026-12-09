@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS } from "../src/constants.js";
 import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "../src/inbox.js";
+import { appendLine } from "../src/vault-edit.js";
 
 function makePlugin(fileContents = {}, opts = {}) {
     const files = new Map();
@@ -122,7 +123,13 @@ test("deferDraft, moveDraftToTutor, keepPlainDraft, and toggleTutorDone", async 
     const file = plugin._files.get("Card Inbox/2026-12-08.md").file;
 
     const def = await deferDraft(plugin, { file, line: 0, end: 0, text: line, meta: { cool: "2026-12-08" } }, "2026-12-08");
-    assert.deepEqual(def, { ok: true, cool: "2026-12-09" });
+    assert.equal(def.ok, true);
+    assert.equal(def.cool, "2026-12-09");
+    assert.equal(typeof def.undo, "function");
+    assert.match(plugin._files.get("Card Inbox/2026-12-08.md").content, /cool=2026-12-09/);
+    assert.equal(await def.undo(), true);
+    assert.equal(plugin._files.get("Card Inbox/2026-12-08.md").content, line);
+    await deferDraft(plugin, { file, line: 0, end: 0, text: line, meta: { cool: "2026-12-08" } }, "2026-12-08");
     const deferredLine = plugin._files.get("Card Inbox/2026-12-08.md").content;
     assert.match(deferredLine, /cool=2026-12-09/);
 
@@ -147,4 +154,24 @@ test("deferDraft, moveDraftToTutor, keepPlainDraft, and toggleTutorDone", async 
     const doneRes = await toggleTutorDone(plugin, { file: plugin._files.get("Card Inbox/Tutor Queue.md").file, line: 0, text: tLine });
     assert.equal(doneRes.ok, true);
     assert.match(plugin._files.get("Card Inbox/Tutor Queue.md").content, /^- \[x\] /);
+});
+
+test("appendLine.undo trashes newly created empty files and aborts on concurrent writes", async () => {
+    const p = makePlugin({});
+    const trashed = [];
+    p.app.vault.trash = async (f) => {
+        trashed.push(f.path);
+        p._files.delete(f.path);
+    };
+
+    const r1 = await appendLine(p.app.vault, "Card Inbox/2026-12-09.md", "", "- draft 1", "");
+    assert.equal(r1.created, true);
+    assert.equal(await r1.undo(), true);
+    assert.deepEqual(trashed, ["Card Inbox/2026-12-09.md"]);
+    assert.equal(p._files.has("Card Inbox/2026-12-09.md"), false);
+
+    const r2 = await appendLine(p.app.vault, "Card Inbox/2026-12-10.md", "", "- draft 1", "");
+    await appendLine(p.app.vault, "Card Inbox/2026-12-10.md", "", "- draft 2", "");
+    assert.equal(await r2.undo(), false, "aborts undo when file received concurrent edits");
+    assert.equal(p._files.get("Card Inbox/2026-12-10.md").content, "- draft 1\n- draft 2\n");
 });

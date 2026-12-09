@@ -77,6 +77,18 @@ export async function appendLine(vault, filePath, headerIfCreate, line, emptyOnU
         created,
         before,
         after,
-        undo: async () => (created ? vault.process(f, () => emptyOnUndo) : restoreExact(vault, f, after, before)),
+        undo: async () => {
+            if (!created) return restoreExact(vault, f, after, before);
+            if (!vault.getAbstractFileByPath(filePath)) return false;
+            if (emptyOnUndo === "" && typeof vault.trash === "function") {
+                try {
+                    const cur = await vault.cachedRead(f);
+                    if (cur !== after) return false;
+                    await vault.trash(f, true);
+                    return true;
+                } catch { return false; }
+            }
+            return restoreExact(vault, f, after, emptyOnUndo);
+        },
     };
 }

@@ -72,7 +72,7 @@ test("isTutorQueueLine, parseSrcRef, date helpers, setCwCool, and formatTutorPro
     assert.equal(isTutorQueueLine("  - [ ] 追问原型链 #ct/tutor <!-- cw:key=1 -->"), true);
     assert.equal(isTutorQueueLine("  - [x] 已完成 #ct/tutor"), false);
 
-    assert.deepEqual(parseSrcRef("agy:sess-1#S12"), { kind: "session", raw: "agy:sess-1#S12" });
+    assert.deepEqual(parseSrcRef("agy:sess-1#S12"), { kind: "session", client: "agy", sid: "sess-1", loc: "S12", raw: "agy:sess-1#S12" });
     assert.deepEqual(parseSrcRef("日记/2026_12_07.md#^b-1"), { kind: "vault", path: "日记/2026_12_07.md", blockId: "b-1", line: null, raw: "日记/2026_12_07.md#^b-1" });
     assert.deepEqual(parseSrcRef("日记/2026_12_07.md#L15"), { kind: "vault", path: "日记/2026_12_07.md", blockId: null, line: 14, raw: "日记/2026_12_07.md#L15" });
 

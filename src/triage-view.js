@@ -6,9 +6,11 @@ import { openAt } from "./dom.js";
 import { recordDayCount } from "./gamify.js";
 import { tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
+import { renderHarvestPanel } from "./harvest-view.js";
 import { deferDraft, dismissDraft, dismissMany, keepPlainDraft, moveDraftToTutor, promoteDraft, toggleTutorDone } from "./inbox.js";
 import { allCards } from "./pool.js";
-import { buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, getTutorDelegator, openMetaSrc, renderChipRow, undoNotice } from "./ui-shared.js";
+import { openTutorQueueChat } from "./tutor-chat.js";
+import { bindInternalLinks, buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, formatSrcLabel, getTutorDelegator, openMetaSrc, renderChipRow, undoNotice } from "./ui-shared.js";
 
 export function renderLeechBar(view, cardEl, st, onUncard) {
     cardEl.querySelector(".cw-leech")?.remove();
@@ -59,19 +61,29 @@ export function renderLeechBar(view, cardEl, st, onUncard) {
 function renderSrcLink(view, wrap, item) {
     const src = item.meta?.src;
     if (!src) return;
-    const a = wrap.createEl("button", { cls: "cw-src-link", text: src });
+    const a = wrap.createEl("button", { cls: "cw-src-link", text: formatSrcLabel(src), attr: { "aria-label": src, title: src } });
     a.onclick = (evt) => { evt.stopPropagation(); openMetaSrc(view.app, src, item.file, item.line, evt); };
 }
 
-function renderInboxCard(view, box, d, todayIso) {
+const BTW_REASON_RE = /\bbtw\b|\/btw/i;
+const withBusy = (btn, fn) => async (evt) => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try { await fn(evt); } finally { if (btn.isConnected) btn.disabled = false; }
+};
+
+function renderInboxCard(view, box, d, todayIso, opts = {}) {
     const p = view.plugin, card = box.createDiv({ cls: "cw-card cw-triage-card" });
     const meta = card.createDiv({ cls: "cw-triage-meta" });
     meta.createSpan({ text: `${d.file.basename} · ${t("draftStats", { c: d.cardCount, b: d.blankCount })}` });
+    if (BTW_REASON_RE.test(String(d.meta?.reason || ""))) meta.createSpan({ cls: "cw-btw-badge", text: "BTW" });
+    if (opts.coolBadge) meta.createSpan({ cls: "cw-muted-tag", text: t("coolUntil", { d: opts.coolBadge }) });
     if (d.type) meta.createSpan({ cls: "cw-type-badge", text: d.type });
     if (!d.hasLink) meta.createSpan({ cls: "cw-muted-tag", text: t("noLinkTag") });
     if (d.meta?.reason) meta.createSpan({ cls: "cw-muted-tag", text: d.meta.reason });
 
     const body = card.createDiv({ cls: "cw-text cw-md markdown-rendered" });
+    bindInternalLinks(view.app, body, d.file.path);
     MarkdownRenderer.render(view.app, cardMd(d.text), body, d.file.path, view);
     renderSrcLink(view, card, d);
 
@@ -82,34 +94,38 @@ function renderInboxCard(view, box, d, todayIso) {
         return ok;
     });
     const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
-    actions.createEl("button", { text: t("promote"), cls: "mod-cta" }).onclick = async () => {
+    const bProm = actions.createEl("button", { text: t("promote"), cls: "mod-cta" });
+    bProm.onclick = withBusy(bProm, async () => {
         const res = await promoteDraft(p, d);
         if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("promotedTo", { p: res.targetPath }));
         view.render();
-    };
-    actions.createEl("button", { text: t("dismiss") }).onclick = async () => {
+    });
+    const bDis = actions.createEl("button", { text: t("dismiss") });
+    bDis.onclick = withBusy(bDis, async () => {
         const res = await dismissDraft(p, d, todayIso);
         if (!res.ok) { new Notice(t(res.reason)); return; }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("dismissedMsg"));
         view.render();
-    };
-    actions.createEl("button", { text: t("toTutor") }).onclick = async () => {
+    });
+    const bTut = actions.createEl("button", { text: t("toTutor") });
+    bTut.onclick = withBusy(bTut, async () => {
         const res = await moveDraftToTutor(p, d);
         if (!res.ok) { new Notice(t(res.reason)); return; }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
         wrapUndo(res, t("movedTutorMsg"));
         view.render();
-    };
-    actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet" }).onclick = async () => {
+    });
+    const bDef = actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet" });
+    bDef.onclick = withBusy(bDef, async () => {
         const res = await deferDraft(p, d, todayIso);
         if (!res.ok) { new Notice(t(res.reason)); return; }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
-        new Notice(t("deferredTo", { d: res.cool }));
+        wrapUndo(res, t("deferredTo", { d: res.cool }));
         view.render();
-    };
+    });
     card.addEventListener("contextmenu", (evt) => {
         evt.preventDefault(); evt.stopPropagation();
         const menu = new Menu();
@@ -126,6 +142,7 @@ function renderInboxCard(view, box, d, todayIso) {
 }
 
 export function renderInboxTab(view, sec, pool, todayIso) {
+    renderHarvestPanel(view, sec, todayIso);
     const drafts = pool.inbox || [];
     if (!drafts.length) { sec.createDiv({ cls: "cw-hint", text: t("inboxEmpty") }); return; }
     const ready = [], cooling = [], stale = [];
@@ -135,20 +152,19 @@ export function renderInboxTab(view, sec, pool, todayIso) {
         else if (age > INBOX_STALE_DAYS) stale.push(d);
         else ready.push(d);
     }
+    const isBtwDraft = (d) => (BTW_REASON_RE.test(String(d.meta?.reason || "")) ? 1 : 0);
+    ready.sort((a, b) => String(b.dateIso || "").localeCompare(String(a.dateIso || "")) || (isBtwDraft(b) - isBtwDraft(a)));
     for (const d of ready) renderInboxCard(view, sec, d, todayIso);
     if (cooling.length) {
         const det = sec.createEl("details", { cls: "cw-triage-details" });
         det.createEl("summary", { text: t("coolingH", { n: cooling.length }) });
-        for (const d of cooling) {
-            const row = det.createDiv({ cls: "cw-tutor-row" });
-            row.createSpan({ text: `${d.file.basename} · ${t("coolUntil", { d: d.meta.cool })}` });
-            row.createSpan({ cls: "cw-hint", text: cardMd(d.text).split("\n")[0].slice(0, 60) });
-        }
+        for (const d of cooling) renderInboxCard(view, det, d, todayIso, { coolBadge: d.meta.cool });
     }
     if (stale.length) {
         const det = sec.createEl("details", { cls: "cw-triage-details" }), sum = det.createEl("summary");
         sum.createSpan({ text: t("staleH", { n: stale.length }) });
-        sum.createEl("button", { text: t("dismissAllStale"), cls: "cw-btn-quiet" }).onclick = async (evt) => {
+        const disAll = sum.createEl("button", { text: t("dismissAllStale"), cls: "cw-btn-quiet" });
+        disAll.onclick = withBusy(disAll, async (evt) => {
             evt.preventDefault(); evt.stopPropagation();
             const res = await dismissMany(view.plugin, stale, todayIso);
             if (!res.ok) return;
@@ -160,7 +176,7 @@ export function renderInboxTab(view, sec, pool, todayIso) {
                 return ok;
             });
             view.render();
-        };
+        });
         for (const d of stale) renderInboxCard(view, det, d, todayIso);
     }
 }
@@ -182,11 +198,13 @@ export function renderTutorTab(view, sec, pool) {
             text: it.summary,
             reason: it.meta?.reason || t("tutorLabel"),
         });
+        actions.createEl("button", { text: t("tutorChat"), cls: "mod-cta" }).onclick = () => openTutorQueueChat(view, row, it);
         actions.createEl("button", { text: t("copyTutor") }).onclick = () => copyTutorPrompt(prompt);
         if (getTutorDelegator(view.plugin)) {
             actions.createEl("button", { text: t("dispatchTutor") }).onclick = () => dispatchToTutor(view, it, prompt);
         }
-        actions.createEl("button", { text: t("tutorDone") }).onclick = async () => {
+        const bDone = actions.createEl("button", { text: t("tutorDone") });
+        bDone.onclick = withBusy(bDone, async () => {
             const res = await toggleTutorDone(view.plugin, it);
             if (!res.ok) { new Notice(t(res.reason)); return; }
             view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
@@ -197,7 +215,7 @@ export function renderTutorTab(view, sec, pool) {
                 return ok;
             });
             view.render();
-        };
+        });
     }
 }
 

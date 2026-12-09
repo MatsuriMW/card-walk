@@ -30,6 +30,7 @@ import { collapseCard, glide, reducedMotion } from "./dom.js";
 import { FocusController } from "./focus.js";
 import { GamepadController } from "./gamepad.js";
 import { renderSync } from "./sync-panel.js";
+import { renderInboxSetupCard } from "./harvest-view.js";
 import { renderInboxTab, renderPacingSlot, renderSubjectChips, renderTutorTab, renderTypeChips, renderWalkTabs } from "./triage-view.js";
 import { renderWalkCard } from "./walk-card.js";
 
@@ -55,6 +56,9 @@ export class CardView extends ItemView {
         this.gamepad = new GamepadController(this, CardView);
         this.interludeCount = 0;
         this.lastInterludeKey = "";
+        this.harvestState = null;
+        this.harvestDays = 1;
+        this.showInboxSetup = false;
     }
     getViewType() { return VIEW; }
     getDisplayText() { return t("viewTitle"); }
@@ -280,9 +284,10 @@ export class CardView extends ItemView {
     async renderWalk(el, today, stale = () => false) {
         const p = this.plugin, n = p.settings.reviewCount, subs = p.subjects.list(), hasLang = p.poolService.langOn();
         const inboxOn = !!String(p.settings.inboxFolder || "").trim(), want = p.local.walkMode;
+        const setupInbox = !inboxOn && want === "inbox" && this.showInboxSetup;
         const typeRules = parseCardTypes(p.settings.cardTypes);
         const typeFilter = typeRules.some((r) => r.name === p.local.walkType) ? p.local.walkType : "";
-        const mode = want === "main" || (want === "lang" && hasLang) || ((want === "inbox" || want === "tutor") && inboxOn) || (want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other"))) ? want : "main";
+        const mode = want === "main" || (want === "lang" && hasLang) || ((want === "inbox" || want === "tutor") && inboxOn) || setupInbox || (want?.startsWith("s:") && (subs.some((x) => "s:" + x.name === want) || want === "s:" + t("other"))) ? want : "main";
         this.activeMode = mode;
         const triage = mode === "inbox" || mode === "tutor";
         if (triage && this.focus.focused) this.focus.exit();
@@ -298,7 +303,7 @@ export class CardView extends ItemView {
 
         const todayBiz = p.tracker.businessDay(), s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
         renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
-        if (mode === "inbox") { renderInboxTab(this, s, pool, todayBiz); return; }
+        if (mode === "inbox") { if (setupInbox) renderInboxSetupCard(this, s); else renderInboxTab(this, s, pool, todayBiz); return; }
         if (mode === "tutor") { renderTutorTab(this, s, pool); return; }
 
         const lang = mode === "lang", paused = new Set(Array.isArray(p.settings.pausedSubjects) ? p.settings.pausedSubjects : []);

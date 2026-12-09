@@ -5,7 +5,7 @@ import { AnkiClient } from "../src/anki.js";
 import { CLAIM_STALE_MS, DEFAULTS, ONLINE_MS, RELAY_KEYS } from "../src/constants.js";
 import { initI18n, t } from "../src/i18n.js";
 import { CardPool } from "../src/pool.js";
-import { SyncManager } from "../src/relay.js";
+import { Relay, SyncManager } from "../src/relay.js";
 import { SubjectIndex } from "../src/subjects.js";
 import { ReviewTracker, todayKey } from "../src/tracker.js";
 import { createFetchRequestUrl, setRequestUrl } from "./helpers/obsidian-stub.mjs";
@@ -324,4 +324,14 @@ test("E2E Upstash + AnkiConnect round-trip, offline HSETNX queue, deleted reject
     await desktop.sync.poll();
     assert.equal(desktop.tracker.dayCount(today), 12);
     assert.equal(mobile.tracker.dayCount(today), 12);
+});
+
+test("Relay.run surfaces HTTP status error when proxy returns non-JSON body", async () => {
+    setRequestUrl(async () => ({
+        status: 502,
+        text: "<html><body>502 Bad Gateway</body></html>",
+        get json() { return JSON.parse(this.text); },
+    }));
+    const relay = new Relay({ settings: { relayUrl: "https://example.upstash.io", relayToken: "tok" } });
+    await assert.rejects(() => relay.run([["PING"]]), { message: /^HTTP 502$/ });
 });

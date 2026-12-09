@@ -28,8 +28,9 @@ export class Relay {
             RELAY_TIMEOUT_MS,
             "timeout",
         );
-        if (r.status !== 200) throw new Error(r.json?.error || `HTTP ${r.status}`);
-        const out = r.json;
+        let out = null;
+        try { out = r.json; } catch { /* 非 JSON 错误响应 */ }
+        if (r.status !== 200) throw new Error(out?.error || `HTTP ${r.status}`);
         const bad = Array.isArray(out) && out.find((x) => x && x.error);
         if (bad) throw new Error(bad.error);
         return (out || []).map((x) => x?.result);

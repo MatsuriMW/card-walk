@@ -31,6 +31,9 @@ open(vault_manifest, "w").write(text)
 v = json.load(open("versions.json"))
 v[m["version"]] = m["minAppVersion"]
 open("versions.json", "w").write(json.dumps(v, indent=2) + "\n")
+p = json.load(open("package.json"))
+p["version"] = m["version"]
+open("package.json", "w").write(json.dumps(p, indent=2) + "\n")
 print("版本号 →", m["version"])
 PY
 else

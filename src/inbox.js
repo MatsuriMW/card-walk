@@ -111,7 +111,14 @@ export async function deferDraft(plugin, draft, todayIso) {
     const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, lines.join("\n"));
     if (!res.ok) return { ok: false, reason: "changed" };
     plugin.poolService.cache = null;
-    return { ok: true, cool: nextCool };
+    return {
+        ok: true, cool: nextCool,
+        undo: async () => {
+            const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
+            if (ok) plugin.poolService.cache = null;
+            return ok;
+        },
+    };
 }
 
 export async function moveDraftToTutor(plugin, draft) {

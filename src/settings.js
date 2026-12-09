@@ -245,7 +245,7 @@ export class CWSettings extends PluginSettingTab {
 
         new Setting(c).setName(t("sCog")).setHeading();
         const typeArea = area(t("sCardTypes"), t("sCardTypesD"), "cardTypes", 4);
-        typeArea.inputEl.addEventListener("change", () => { p.poolService.cache = null; });
+        typeArea.inputEl.addEventListener("change", () => { p.poolService.cache = null; p.views().forEach((vw) => vw.render()); });
         const typeBox = c.createDiv();
         const fillTypeBoost = () => {
             typeBox.empty();
@@ -261,11 +261,14 @@ export class CWSettings extends PluginSettingTab {
         };
         typeArea.inputEl.addEventListener("blur", fillTypeBoost);
         fillTypeBoost();
-        new Setting(c).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
-            s.inboxFolder = v;
-            p.poolService.cache = null;
-            await save();
-        }));
+        new Setting(c).setName(t("sInbox")).setDesc(t("sInboxD")).addText((x) => {
+            x.setValue(String(s.inboxFolder ?? "")).onChange(async (v) => {
+                s.inboxFolder = v;
+                p.poolService.cache = null;
+                await save();
+            });
+            x.inputEl.addEventListener("blur", () => p.views().forEach((vw) => vw.render()));
+        });
         text(t("sPromoteTarget"), t("sPromoteTargetD"), "inboxPromoteTarget");
         text(t("sInsertBefore"), t("sInsertBeforeD"), "inboxInsertBefore");
         num(t("sLeech"), t("sLeechD"), "leechThreshold", 0);

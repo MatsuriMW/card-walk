@@ -10,11 +10,13 @@ const LAYERS = {
     "utils.js": 0,
     "card-meta.js": 0,
     "card-text.js": 0,
+    "delta.js": 0,
     "fsrs.js": 0,
     "gamify.js": 0,
     "i18n.js": 0,
     "subjects.js": 0,
     "anki.js": 1,
+    "harvest.js": 1,
     "inbox.js": 1,
     "local-scheduler.js": 1,
     "pool.js": 1,
@@ -29,6 +31,7 @@ const LAYERS = {
     "fx.js": 2,
     "gamepad.js": 2,
     "gamify-ui.js": 2,
+    "harvest-view.js": 2,
     "interlude.js": 2,
     "settings.js": 2,
     "swipe.js": 2,
@@ -123,4 +126,24 @@ test("STR.zh and STR.en have identical keys and zero unused i18n keys", () => {
     const dynamic = new Set(["ease1", "ease2", "ease3", "ease4", "r7", "r30", "rAll"]);
     const unused = [...zhKeys].filter((k) => !dynamic.has(k) && !corpus.includes(`"${k}"`));
     assert.deepEqual(unused, []);
+});
+
+test("styles.css declares all referenced --cw-* custom properties and preserves Obsidian button overrides", () => {
+    const css = fs.readFileSync(path.resolve("styles.css"), "utf8");
+    const declared = new Set([...css.matchAll(/(--cw-[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
+    const referenced = [...css.matchAll(/var\(\s*(--cw-[a-z0-9-]+)/gi)].map((m) => m[1]);
+    const undef = [...new Set(referenced.filter((v) => !declared.has(v)))];
+    assert.deepEqual(undef, [], `Undefined --cw-* CSS variables: ${undef.join(", ")}`);
+
+    for (const sel of [".cw-view .cw-actions button.mod-cta", ".cw-view button.cw-src-link", ".cw-view button.cw-harvest-parent"]) {
+        assert.ok(css.includes(sel), `styles.css must keep explicit override for ${sel}`);
+    }
+});
+
+test("manifest.json, package.json, and versions.json stay version-synced", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.resolve("manifest.json"), "utf8"));
+    const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8"));
+    const versions = JSON.parse(fs.readFileSync(path.resolve("versions.json"), "utf8"));
+    assert.equal(manifest.version, pkg.version);
+    assert.equal(versions[manifest.version], manifest.minAppVersion);
 });

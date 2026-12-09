@@ -1,6 +1,9 @@
 import { MarkdownRenderer, Notice } from "obsidian";
-import { cardMd } from "./card-text.js";
+import { splitFenceSegments, stripCognitiveMarks } from "./card-meta.js";
+import { LIST_PREFIX_RE, cardMd, cardText, stripBlockId } from "./card-text.js";
+import { normalizeLlmDraft } from "./delta.js";
 import { tryResolveLeech } from "./gamify-ui.js";
+import { saveInboxDraft } from "./harvest.js";
 import { lang, t } from "./i18n.js";
 import {
     buildTutorSystemPrompt,
@@ -10,7 +13,8 @@ import {
     normalizeTutorProvider,
     resolveTutorEngine,
 } from "./tutor-llm.js";
-import { buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, getTutorDelegator } from "./ui-shared.js";
+import { bindInternalLinks, buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, getTutorDelegator, undoNotice } from "./ui-shared.js";
+import { trimSlashes } from "./utils.js";
 
 export function tutorEngineLabel(v) {
     const k = normalizeTutorEngine(v);
@@ -51,6 +55,36 @@ export async function openCardTutor(view, cardEl, st, btn) {
         return;
     }
     toggleInlineTutor(view, cardEl, st, reason);
+}
+
+function extractCardFromReply(md) {
+    for (const seg of splitFenceSegments(md)) {
+        if (seg.fenced) continue;
+        for (let i = 0; i < seg.lines.length; i++) {
+            const l = seg.lines[i];
+            if (/^\s*(?:[-*+]|\d+[.)])\s+/.test(l) && (/#(?:card|flashcard|reversed)\b/i.test(l) || /==[^=\n]+==/.test(l))) {
+                const base = l.match(/^\s*/)[0].length, out = [l.trimStart()];
+                for (let j = i + 1; j < seg.lines.length; j++) {
+                    const nl = seg.lines[j];
+                    if (!nl.trim() || nl.match(/^\s*/)[0].length <= base) break;
+                    out.push(nl.slice(base));
+                }
+                return out.join("\n");
+            }
+        }
+    }
+    return "";
+}
+
+export function openTutorQueueChat(view, rowEl, item) {
+    const st = (rowEl._tutorSt ||= {
+        it: { file: item.file, line: item.line, text: item.summary, kind: "card", type: t("tutorLabel"), ctx: [] },
+        revealed: true,
+        card: null,
+        metaSrc: item.meta?.src || `${item.file.path}#L${item.line + 1}`,
+        metaKey: item.meta?.key || "",
+    });
+    toggleInlineTutor(view, rowEl, st, item.meta?.reason || t("tutorLabel"));
 }
 
 function buildSystem(view, st) {
@@ -149,11 +183,41 @@ function toggleInlineTutor(view, cardEl, st, reason) {
         }
 
         const msgsEl = contentBox.createDiv({ cls: "cw-tutor-msgs" });
+        const hasInbox = !!trimSlashes(p.settings.inboxFolder || "");
         for (const m of sess.messages) {
             if (m.hidden) continue;
             const bubble = msgsEl.createDiv({ cls: `cw-tutor-msg cw-md markdown-rendered is-${m.role}` });
-            if (m.role === "assistant") MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
-            else bubble.setText(m.content);
+            if (m.role === "assistant") {
+                bindInternalLinks(view.app, bubble, st.it.file.path);
+                MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
+                if (hasInbox) {
+                    const saveBtn = bubble.createEl("button", { text: t("tutorSaveDraft"), cls: "cw-btn-quiet cw-tutor-save-btn" });
+                    saveBtn.onclick = () => {
+                        const old = bubble.querySelector(".cw-tutor-save");
+                        if (old) { old.remove(); return; }
+                        const box = bubble.createDiv({ cls: "cw-tutor-save" });
+                        const ta = box.createEl("textarea", { attr: { rows: 3 } });
+                        const today = p.tracker.businessDay();
+                        const src = st.metaSrc || `${st.it.file.path}#L${st.it.line + 1}`;
+                        const cleanStem = stripBlockId(stripCognitiveMarks(cardText(st.it.text.split("\n")[0] || "")).replace(LIST_PREFIX_RE, "")).trim();
+                        const snippet = m.content.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 140);
+                        const baseMd = extractCardFromReply(m.content) || `- ${cleanStem} #ct/correction #card\n  - ${snippet}`;
+                        ta.value = normalizeLlmDraft(baseMd, { src, key: st.metaKey || "" }, { coolIso: today, reasonLabel: "Tutor" });
+                        const commitBtn = box.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
+                        commitBtn.onclick = async () => {
+                            commitBtn.disabled = true;
+                            try {
+                                const res = await saveInboxDraft(p, ta.value, { dateIso: today });
+                                if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+                                box.remove();
+                                undoNotice(t("harvestSaved", { p: res.path }), res.undo);
+                            } finally { if (commitBtn.isConnected) commitBtn.disabled = false; }
+                        };
+                    };
+                }
+            } else {
+                bubble.setText(m.content);
+            }
         }
         if (sess.busy) msgsEl.createDiv({ cls: "cw-tutor-msg is-status", text: t("tutorThinking") });
         if (sess.error) {

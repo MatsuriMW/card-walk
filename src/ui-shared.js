@@ -1,4 +1,4 @@
-import { Notice } from "obsidian";
+import { Keymap, Notice } from "obsidian";
 import { formatTutorPrompt, parseSrcRef } from "./card-meta.js";
 import { cardMd } from "./card-text.js";
 import { openAt } from "./dom.js";
@@ -60,6 +60,28 @@ export function buildCardTutorPrompt(it, reason) {
     });
 }
 
+export function bindInternalLinks(app, el, sourcePath) {
+    el.addEventListener("click", (evt) => {
+        const a = evt.target.closest("a.internal-link");
+        if (!a) { if (evt.target.closest("a, img")) evt.stopPropagation(); return; }
+        evt.preventDefault(); evt.stopPropagation();
+        app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), sourcePath, Keymap.isModEvent(evt));
+    });
+}
+
+export function formatSrcLabel(src) {
+    const ref = parseSrcRef(src);
+    if (!ref) return String(src || "");
+    if (ref.kind === "session") {
+        const shortSid = ref.sid.length > 10 ? ref.sid.slice(0, 8) : ref.sid;
+        return `${ref.client} · ${shortSid}${ref.loc ? `#${ref.loc}` : ""}`;
+    }
+    const base = ref.path.split("/").pop().replace(/\.md$/i, "");
+    if (ref.blockId) return `${base}#^${ref.blockId}`;
+    if (ref.line != null) return `${base}#L${ref.line + 1}`;
+    return base || ref.raw;
+}
+
 export async function openMetaSrc(app, src, fallbackFile, fallbackLine = 0, evt = null) {
     const ref = parseSrcRef(src);
     if (!ref) {
@@ -67,6 +89,11 @@ export async function openMetaSrc(app, src, fallbackFile, fallbackLine = 0, evt 
         return;
     }
     if (ref.kind === "session") {
+        const ad = typeof window !== "undefined" ? app?.plugins?.plugins?.["agent-deck"] : null;
+        if (ad?.api?.openSession && ref.sid && ref.sid !== "history" && ref.sid !== "side") {
+            const agent = ref.client === "agy" ? "antigravity" : ref.client;
+            try { await ad.api.openSession(agent, ref.sid); } catch { /* 唤醒失败仍复制出处 */ }
+        }
         try { await window.navigator?.clipboard?.writeText(ref.raw); } catch { /* 剪贴板不可用时照样提示 */ }
         new Notice(t("srcCopied", { s: ref.raw }));
         return;

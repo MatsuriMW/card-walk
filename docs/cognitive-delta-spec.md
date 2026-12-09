@@ -1,6 +1,6 @@
 # Card Walk × Cognitive Delta：认知增量工作流与卡片分类 Spec
 
-- **状态**：V1a++、V1b、V2 核心闭环与独立 FSRS-6 排程（对齐 `fsrs-rs v6.6.2`）均已实现并实库验证（2026-12-08，基线 commit `476f913`）
+- **状态**：V1a++、V1b、V2 核心闭环与独立 FSRS-6 排程（对齐 `fsrs-rs v6.6.2`）已实现；**初级端到端插件闭环**（`agent-deck.api.getRecentQuestions` `/btw` 旁问隔离与识别 → 插件内提问扫描与 `+15` 加权 → 在线制卡分流 → Tutor 对话断点回流 `Card Inbox`）已于 2026-12-09 补齐。
 - **与 `DESIGN.md` 的关系**：[DESIGN.md](../DESIGN.md) 记录双模式排程（AnkiConnect + 内置 FSRS-6）与 Upstash 同步设计；本文定义面向认知债务治理的分类契约、跨插件联动、候诊室分诊、独立排程规格、性能基线与演进规划。
 
 ---
@@ -208,17 +208,18 @@ import { INTERNAL_BLOCK_ID_RE } from "<agent-deck>/src/context-core/note-hygiene
 | `fsrsBurySiblings` | `boolean` | `false` | 作答同笔记某张子卡后，自动将未暂停兄弟卡搁置到明天 |
 | `fsrsFuzz` | `boolean` | `true` | 开启负载均衡随机扰动（Fuzz） |
 
-### 6.2 分层架构（25 个 `src/*.js` 模块，全部 `<= 450` 行）与核心能力
+### 6.2 分层架构（36 个 `src/*.js` 模块，全部 `<= 450` 行）与核心能力
 - **严格分层（`test/arch.test.mjs` 强制校验无环、零 Node/Electron API、双语对称且无未用键）**：
-  - **L0 纯逻辑**（7）：`constants.js`、`utils.js`、`card-meta.js`、`card-text.js`、`fsrs.js`、`i18n.js`、`subjects.js`。
-  - **L1 服务层**（8）：`anki.js`、`inbox.js`、`local-scheduler.js`、`pool.js`、`relay.js`、`scheduler.js`、`tracker.js`、`vault-edit.js`。
-  - **L2 视图与交互**（9）：`dom.js`、`focus.js`、`fx.js`、`settings.js`、`sync-panel.js`、`triage-view.js`、`ui-shared.js`、`view.js`、`walk-card.js`。
+  - **L0 纯逻辑**（9）：`constants.js`、`utils.js`、`card-meta.js`、`card-text.js`、`delta.js`、`fsrs.js`、`gamify.js`、`i18n.js`、`subjects.js`。
+  - **L1 服务层**（10）：`anki.js`、`harvest.js`、`inbox.js`、`local-scheduler.js`、`pool.js`、`relay.js`、`scheduler.js`、`tracker.js`、`tutor-llm.js`、`vault-edit.js`。
+  - **L2 视图与交互**（16）：`audio-fx.js`、`dom.js`、`focus.js`、`fx.js`、`gamepad.js`、`gamify-ui.js`、`harvest-view.js`、`interlude.js`、`settings.js`、`swipe.js`、`sync-panel.js`、`triage-view.js`、`tutor-chat.js`、`ui-shared.js`、`view.js`、`walk-card.js`。
   - **L3 入口**（1）：`main.js`。
 1. **卡型识别、清洗与不越界加权**：在 `src/card-text.js` 的 `cardText()`、`plain()` 与 `src/pool.js` 的 `ctxOf()` 统一剥离 `#ct/*` 与 `<!-- cw:... -->`（避免英文标签拉高 `isLang()` `latin > cjk` 误判，保住 `ctxMd()` 与 `SubjectIndex` 历史哈希不变）。`walkPool()` 沿 `chain()` 继承母块标签（自身优先、同行按 `cardTypes` 取首项），`walk-card.js` 正文渲染隐去标签并展示角标。`triage-view.js` 增补卡型筛选 chip；`drawWeigher()` 对 `typeBoost` 放开下限至 `0.1`；`due` 始终排在 `new` 前，仅调各自内部顺序（队列切片至 `reviewGoal`，故 `due >= reviewGoal` 时天然不混新卡）。
-2. **候诊室（`pool.inbox`）**：`walkPool()` **先判 `isInbox()` 再判 `excludeFolders`**，跳过 `_*.md`。UI 按**顶格块**预览搬移（标 `含 N 张卡 · M 个空`），同时保留单卡切片 `cards` 供 `verify.sh` 逐卡检漏，防止子项互报露题；`buildSnapshot()` 不含 `pool.inbox`。共用 `vault-edit.js` 原子块读写/撤销与 `businessDay(ts)` 判定；停放超 `14` 天折叠进「放凉了（N）」支持一键「全部放过」；无双链淡标 `无双链关联`。提供**收进**（双文件校验 → 先写目标笔记、缺日记不空建、精确去重、剥 `<!-- cw:... -->` → 再删源块，10s 撤销）、**放过**（删草稿并写 `Card Inbox/_dismissed.md`，10s 撤销）、**转 Tutor**（写入队列并移出 SRS）、**延后 1 天**（`cool=` +1 天）及右键**保留纯文字**。溯源优先匹配 `^block-id`，其次行号，失配则打开文件顶部轻提示。
-3. **Tutor 队列与交互隔离**：扫描 `inboxFolder` 非 `_` 开头文件未勾选 `- [ ] ... #ct/tutor`，支持「派发 Tutor」（探测 `agent-deck.api.delegate({ file, line, newSession: true, promptSuffix, explicitVault: true })`，桌面端未装或失败自动降级复制 Prompt 到剪贴板）与勾选 `[x]`。`待审` / `Tutor` 内不触发 `goalTick()` 与 `reviewLog`，禁用聚焦 `◎` 与 `1–4` 快捷键（`onKey()`）；重载时若目标 tab 为空或未开启则回退 `main`。
-4. **温和退卡 & 水蛭卡回炉**：揭开后操作行放低存在感退卡图标。`uncard()` 同步剥离 `#ct/*`，桌面 Anki 模式先查原本 `queue !== -1` 的卡片再调 `suspend`，撤销仅恢复该批 ID；内置 FSRS 模式同享选择性暂停，并支持 `buryCard()`「今天先搁置」。`walk-card.js` `refill()` 复用 `scheduler.inspectItem()` 拉取的 `lapses`：达 `leechThreshold` 时提示 `已忘 N 次`，提供「派发/复制给 Tutor」、「先暂停」（仅暂停当前 `st.card.cardId`）与「不再制卡」。
-5. **学科休眠与无偏稳态估算**：`pausedSubjects` 在设置中按学科开关；主抽卡「全部」队列跳过休眠学科，同时保留学科芯片（带 `⏸` 标记）可单独浏览；不改动 Anki 自身暂停状态。`recentAddedCount` 双模式等价（Anki 模式每 10 分钟缓存 `findCards("added:14")` ∩ `nidOf()`；本地 FSRS 模式按 `added` ISO 日期 / `it.at` 统计），`renderPacingSlot()` 异步惰性渲染不阻塞主面板，仅 `(count / 14) * 8 > reviewGoal` 时轻提示。
+2. **多源提问收割与 `/btw` 加权（`delta.js` + `harvest.js` + `harvest-view.js`）**：待审页签顶部提供 `1d/3d/7d` 扫描与 `harvest-delta` 命令，优先调用可选接口 `agent-deck.api.getRecentQuestions({ days, includeBtw: true })`（识别 Antigravity 旁问 fork、Claude `<command-name>/btw</command-name>` / `history.jsonl`、DSH `dsh-btw` 及行内 `/btw`，且单开 `/btw` 设 `isSideQuestion: true` 不混入常规会话），未装 Agent Deck 时回退解析日记摘要、手写问句、`🤖` 轮次与 Dream 记忆。`/btw` 享 `BTW_WEIGHT_BONUS = 15` 提权（`95`/`75`/`60` 对应概念/辨析假设/非寒暄纯 `/btw`），支持插件内生成 Q&A/挖空草稿（`#ct/*` 在 `#card` 前）、转 Tutor 队列、一键「放过」或批量复制 Prompt。
+3. **候诊室（`pool.inbox`）**：`walkPool()` **先判 `isInbox()` 再判 `excludeFolders`**，跳过 `_*.md`。UI 按**顶格块**预览搬移（标 `含 N 张卡 · M 个空`），同时保留单卡切片 `cards` 供 `verify.sh` 逐卡检漏，防止子项互报露题；`buildSnapshot()` 不含 `pool.inbox`。共用 `vault-edit.js` 原子块读写/撤销与 `businessDay(ts)` 判定；停放超 `14` 天折叠进「放凉了（N）」可展开预览与逐卡处置，或一键「全部放过」；无双链淡标 `无双链关联`。提供**收进 / 放过 / 转 Tutor / 延后 1 天**与右键**保留纯文字**；溯源支持 `<client>:<sid>#<loc>`（调 `agent-deck.api.openSession`）与块号/行号（失配则打开文件顶部轻提示）。
+4. **Tutor 队列、内联追问与交互隔离**：扫描 `inboxFolder` 非 `_` 开头文件未勾选 `- [ ] ... #ct/tutor`，支持「派发 Tutor」（探测 `agent-deck.api.delegate({ file, line, newSession: true, promptSuffix, explicitVault: true })`，桌面端未装或失败自动降级复制 Prompt 到剪贴板）、内置 Socratic Tutor 对话（`openTutorQueueChat`）并在助手断点回复上一键「存草稿」写回 `Card Inbox/YYYY-MM-DD.md`，以及勾选 `[x]`。`待审` / `Tutor` 内不触发 `goalTick()` 与 `reviewLog`，禁用聚焦 `◎` 与 `1–4` 快捷键（`onKey()`）；重载时若目标 tab 为空或未开启则回退 `main`。
+5. **温和退卡 & 水蛭卡回炉**：揭开后操作行放低存在感退卡图标。`uncard()` 同步剥离 `#ct/*`，桌面 Anki 模式先查原本 `queue !== -1` 的卡片再调 `suspend`，撤销仅恢复该批 ID；内置 FSRS 模式同享选择性暂停，并支持 `buryCard()`「今天先搁置」。`walk-card.js` `refill()` 复用 `scheduler.inspectItem()` 拉取的 `lapses`：达 `leechThreshold` 时提示 `已忘 N 次`，提供「派发/复制给 Tutor」、「先暂停」（仅暂停当前 `st.card.cardId`）与「不再制卡」。
+6. **学科休眠与无偏稳态估算**：`pausedSubjects` 在设置中按学科开关；主抽卡「全部」队列跳过休眠学科，同时保留学科芯片（带 `⏸` 标记）可单独浏览；不改动 Anki 自身暂停状态。`recentAddedCount` 双模式等价（Anki 模式每 10 分钟缓存 `findCards("added:14")` ∩ `nidOf()`；本地 FSRS 模式按 `added` ISO 日期 / `it.at` 统计），`renderPacingSlot()` 异步惰性渲染不阻塞主面板，仅 `(count / 14) * 8 > reviewGoal` 时轻提示。
 
 ### 6.3 独立 FSRS-6 排程与 `fsrs-rs v6.6.2` 对齐规格
 - **统一排程与零干扰切换（`SchedulerRouter`）**：在 `AnkiScheduler` 与 `LocalScheduler` 间热切换；处于 `"anki"` 模式时 `flush()` 为空操作（`local.loaded === false`），绝不误建 `fsrs-state.json` 或 `fsrs-revlog.csv`。

@@ -1,7 +1,7 @@
 {
   "name": "card-walk",
-  "version": "1.4.0",
-  "description": "Review #card flashcards and ==cloze== blocks from your notes with Anki scheduling and Upstash mobile sync.",
+  "version": "1.5.0",
+  "description": "Review #card flashcards and ==cloze== blocks with built-in FSRS-6 scheduling, AnkiConnect/Upstash sync, Socratic Tutor, and Cognitive Delta harvesting.",
   "type": "module",
   "main": "main.js",
   "license": "MIT",

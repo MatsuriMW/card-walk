@@ -11,6 +11,7 @@ import { SyncManager } from "./relay.js";
 import { FX, fxVol } from "./fx.js";
 import { ensureDayPlay, normalizeFxPack, resolvePlayMode } from "./gamify.js";
 import { CardView } from "./view.js";
+import { runHarvestNow } from "./harvest-view.js";
 import { renderSync } from "./sync-panel.js";
 import { CWSettings } from "./settings.js";
 
@@ -50,6 +51,18 @@ export default class CardWalk extends Plugin {
             callback: () => {
                 if (!this.settings.gamifyEnabled) { new Notice(t("playModeDisabled")); return; }
                 this.setPlayMode(!this.isPlayMode());
+            },
+        });
+        this.addCommand({
+            id: "harvest-delta", name: t("harvestCmd"),
+            callback: async () => {
+                this.local.walkMode = "inbox";
+                this.saveLocal();
+                await this.openView(true);
+                const vw = this.views()[0];
+                if (!vw) return;
+                if (!String(this.settings.inboxFolder || "").trim()) { vw.showInboxSetup = true; await vw.render(); return; }
+                await runHarvestNow(vw);
             },
         });
 

@@ -21,7 +21,7 @@ import { attachFocusSwipe } from "./swipe.js";
 import { renderLeechBar, showWalkCardMenu } from "./triage-view.js";
 import { openCardTutor } from "./tutor-chat.js";
 import { resolveTutorEngine } from "./tutor-llm.js";
-import { getTutorDelegator, undoNotice } from "./ui-shared.js";
+import { bindInternalLinks, getTutorDelegator, undoNotice } from "./ui-shared.js";
 
 function createCardState(it, prev, full, hidden, done) {
     return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, reverse: false, it, goal: !!it.again, done };
@@ -37,12 +37,7 @@ export function renderWalkCard(view, parent, it, depth) {
     metaEl.createEl("span", { text: `${it.kind === "card" ? t("kCard") : t("kCloze")} · ${where}${subj}` + (it.again ? t("again") : "") + (prev ? t("prevTag", { n: depth }) : "") });
     if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
     const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
-    body.addEventListener("click", (evt) => {
-        const a = evt.target.closest("a.internal-link");
-        if (!a) { if (evt.target.closest("a, img")) evt.stopPropagation(); return; }
-        evt.preventDefault(); evt.stopPropagation();
-        view.app.workspace.openLinkText(a.getAttribute("data-href") || a.getAttribute("href"), it.file.path, Keymap.isModEvent(evt));
-    });
+    bindInternalLinks(view.app, body, it.file.path);
 
     const md = cardMd(it.text), lines = md.split("\n"), full = clozeReveal(md);
     const hiddenOf = (target, rev) => {

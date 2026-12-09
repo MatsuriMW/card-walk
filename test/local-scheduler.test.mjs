@@ -10,13 +10,18 @@ import { setRequestUrl } from "./helpers/obsidian-stub.mjs";
 function makePlugin(overrides = {}) {
     const disk = new Map();
     const caches = new Map();
+    const ANCHOR_MS = Date.UTC(2026, 11, 8, 12, 0, 0);
+    const REAL_START = Date.now();
     const plugin = {
         mobile: false,
         manifest: { dir: "vault-cfg/plugins/card-walk" },
         settings: { ...DEFAULTS, schedulerMode: "local", fsrsFuzz: false },
         local: { dev: "pc-1", name: "Mac", goalHist: {}, mine: [] },
         tracker: {
-            businessDay: (ts) => (ts ? new Date(ts).toISOString().slice(0, 10) : "2026-12-08"),
+            businessDay: (ts) => {
+                const eff = ts == null ? ANCHOR_MS : (Math.abs(ts - REAL_START) < 60000 ? ANCHOR_MS : ts);
+                return new Date(eff).toISOString().slice(0, 10);
+            },
             businessMoment: () => ({ valueOf: () => Date.UTC(2026, 11, 8, 0, 0, 0) }),
         },
         sync: { relay: { on: false }, snap: null, devName: (id) => id },
