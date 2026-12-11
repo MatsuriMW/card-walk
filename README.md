@@ -8,13 +8,14 @@ Review `#card` flashcards and `==cloze==` blocks from your Obsidian notes in a c
 
 ![Card Walk on a phone: the sync status at the top shows the computer is online with Anki running; each recent answer shows Saved → Uploaded → Anki; below are the cards to review.](https://raw.githubusercontent.com/MatsuriMW/card-walk/main/docs/screenshot.png)
 
-The interface follows Obsidian's language (`English` or `简体中文`). See [DESIGN.md](./DESIGN.md) and [docs/cognitive-delta-spec.md](./docs/cognitive-delta-spec.md) for architecture and specs.
+The interface follows Obsidian's language (`English` or `简体中文`). See [DESIGN.md](./DESIGN.md), [docs/cognitive-delta-spec.md](./docs/cognitive-delta-spec.md), and [docs/card-architecture-visualization-spec.md](./docs/card-architecture-visualization-spec.md) for architecture and specs.
 
 **Contents**
 
 - [Scheduling modes](#scheduling-modes)
 - [Reviewing & controls](#reviewing--controls)
 - [Play mode gamification](#play-mode-gamification)
+- [2.5D Cognitive Map Sandbox & FSRS-6 DSR Geometry](#25d-cognitive-map-sandbox--fsrs-6-dsr-geometry)
 - [Built-in Socratic Tutor](#built-in-socratic-tutor)
 - [Cognitive Delta: Question harvesting & Inbox](#cognitive-delta-question-harvesting--inbox)
 - [Phone ⇄ computer sync](#phone--computer-sync)
@@ -46,6 +47,39 @@ Switch seamlessly in Settings between two scheduling backends with identical car
 
 - Toggle **Play** vs. **Classic** per device from the topbar `✦` button.
 - Honest **flow aura** with elastic flow-pill pulses (rewards streaks and reclaims without harshly resetting on Again), 3 procedural Web Audio sound packs (including tactile **stamp** chords for Inbox triage and dual-overtone **star** chimes for real-world `★` hits), comet sparks, mid-walk **Halfway / Last one** milestones, 5 qualitative memory tiers with cross-tier surges, **Reclaim** follow-ups on lapses, non-destructive **Burn** graduation visuals, and an end-of-session **Wrap-up** postcard with a one-click bridge to today's unharvested Cognitive Delta or pending Inbox drafts.
+
+## 2.5D Cognitive Map Sandbox & FSRS-6 DSR Geometry
+
+Alongside the sidebar card stream, Card Walk specifies a restrained cool-blue & carbon-black **2.5D Architectural Cognitive Map Sandbox** (full spec in [docs/card-architecture-visualization-spec.md](./docs/card-architecture-visualization-spec.md); standalone showcase sample files in [examples/cognitive-map-showcase/](./examples/cognitive-map-showcase/)).
+
+Instead of a flat, undifferentiated height grid, the sandbox organizes your vault through **secondary concept courtyards & street alleys, directional axonometric sunlit/shaded facades with ground contact shadows, structural cross-bracing, forgetting weathering, and a dual-rail elevation datum ruler**:
+
+![Architectural Cognitive Space Comparison](./docs/cognitive-map-architecture-en.svg)
+
+On this sandbox, **the ground plane $(X, Y)$ encodes the semantic topology of your knowledge (`[[wikilink]]` + non-date topic path clustering across Districts → Secondary Concept Courtyards → Street Alleys), while each pillar's vertical elevation, solid-vs-wireframe split, and structural bracing map 1-to-1 onto FSRS-6's DSR triad ($S$ Stability, $R$ Retrievability, $D$ Difficulty)**:
+
+![2.5D Memory Pillar Anatomy & FSRS-6 DSR Geometric Mapping](./docs/cognitive-map-dsr-anatomy-en.svg)
+
+| Architectural Dimension | Bound FSRS Variable | Cognitive Meaning | Mathematical Mapping |
+| :--- | :--- | :--- | :--- |
+| **Total Crown Height $Z$** | **Stability $S$** + `reps` | Days memory lasts at $R=90\%$ ("highest floor ever poured") | `3.4 px` dormant stake when unreviewed; log-compressed once active: $Z = \min\!\left(74,\; 5.4 + \min(12, 1.85\cdot\text{reps}) + 52\cdot\frac{\log_2(1+S)}{\log_2(366)}\right)$ |
+| **Solid Core vs. Dashed Ghost Top** | **Retrievability $R(\Delta t, S)$** | Recall probability **right now** after $\Delta t$ elapsed days | FSRS-6 power-law decay $R = \left(1 + F\cdot\frac{\Delta t}{S}\right)^{-0.1542}$: below $R < 88\%$, splits into lower $Z\cdot R$ **solid core** and upper $Z\cdot(1-R)$ **weathered wireframe scaffolding** |
+| **Cross-Braced Facade + Stepped Base** | **Difficulty $D \in [1, 10]$** + `lapses` | Inherent cognitive friction and review collapse count (rated `1 Again`) | When $D \ge 7.1$ or `lapses >= 1`, adds a widened carbon-black stepped footing and **seismic X-bracing** across visible facades |
+| **Cool-Blue Value Tier** | **Maturity Tier** ($S$ & rule source) | Distinguishes dormant stakes, fresh sprouts, and consolidated towers | Carbon/graphite/steel rimmed flat stakes ($S=0$) → **glacier cyan** ($0 < S < 3\text{d}$) → **Prussian cobalt** ($S \ge 3\text{d}$) |
+| **Footprint $(W \times H)$ & $(X, Y)$** | **Decoupled from DSR** | Enforces strict `1 card = 1 equal lot` quantity conservation | Placed by `[[wikilink]]` + non-date path sub-courtyards; footprint adapts uniformly to courtyard density |
+
+Logarithmic $\log_2(1 + S)$ damping prevents single-review skyscrapers (`74 px` ceiling) while stratifying pillars across cool-monochrome maturity tiers:
+
+![Log-Compressed Pillar Elevation Tiers & Cool-Monochrome Maturity Scale](./docs/cognitive-map-pillar-tiers-en.svg)
+
+- **Dynamic DSR Coupling & Dual-Rail `1/2/3/4` Post-Rating Elevation Gauge**:
+
+![FSRS-6 DSR Pillar Lifecycle & 1/2/3/4 Post-Rating Elevation Prediction Gauge](./docs/cognitive-map-pillar-dynamics-en.svg)
+
+  1. **Elapsed Time Without Review ($\Delta t \uparrow \rightarrow R \downarrow$, $S$ constant)**: Total crown height $Z$ stays fixed, while the solid blue waterline recedes downward and exposes upper-floor dashed scaffolding — shorter young pillars ($S$ small) weather rapidly, whereas tall mature towers ($S = 180\text{d}$) barely erode over 30 days.
+  2. **Edge-of-Forgetting Restoration Bonus**: Because FSRS-6 `nextRecallStability` scales growth by $\exp(w_{10}\cdot(1 - R)) - 1$, immediately re-reviewing a fresh tower ($R \approx 100\%$) yields near-zero extra height, whereas successfully reviewing a **weathered tower** ($R \approx 75\%\text{–}85\%$) re-pours the hollow top solid *and* earns a much larger stability surge $\Delta S$ — previewed live on the left **1/2/3/4 elevation prediction rail** and 3D **pre-pour target wireframe ring**.
+  3. **Difficulty Damper & Lapse Bracing**: The $(11 - D)$ factor damps per-review height gain on high-friction cards; rating **`1 Again`** drops $S$ via `nextForgetStability` ($-\Delta Z$), immediately mounts **carbon-black seismic cross-bracing**, and boosts restoration priority on your walk.
+- **Free-Movable 3D Rotation Pivot, Skybridges & Persistent Promenade**: Sits on a true `33°` tilted perspective ground plane with directional sunlit/shaded facades, ground contact shadows, a dual-rail `1/2/3/4` elevation prediction ruler, upright district landmark spires (`◇`), parabolic cross-district `[[wikilink]]` skybridges, persistent numbered walk footprints, and a **user-movable vertical rotation axis** (drag the ground pivot ring directly, double-click, `Alt/Option + click`, or snap the pivot onto the active block with zero camera jump).
 
 ## Built-in Socratic Tutor
 

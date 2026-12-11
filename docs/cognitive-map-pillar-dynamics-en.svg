@@ -1,0 +1,107 @@
+<svg viewBox="0 0 840 324" width="840" height="324" xmlns="http://www.w3.org/2000/svg">
+  <rect x="1" y="1" width="838" height="322" rx="10" fill="#f3f5f8" stroke="#cfd8e3" stroke-width="1.2"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+    <text x="420" y="28" text-anchor="middle" font-size="13" font-weight="700" fill="#3d4652">FSRS-6 DSR Pillar Lifecycle &amp; 1/2/3/4 Post-Rating Elevation Prediction Gauge</text>
+
+    <!-- 连续建筑基准地坪线 -->
+    <line x1="34" y1="252" x2="806" y2="252" stroke="#7d8a9b" stroke-width="1.1" stroke-dasharray="4 3"/>
+
+    <!-- ================= 阶段 ① 休眠矮桩 ================= -->
+    <rect x="48" y="252" width="112" height="10" rx="2" fill="#d9e1eb" stroke="#434c58" stroke-width="1.15"/>
+    <rect x="82" y="241" width="26" height="11" rx="1.5" fill="#e2e7ef" stroke="#3d4652" stroke-width="1.2"/>
+    <rect x="108" y="241" width="18" height="11" rx="1.5" fill="#b5bfcc" stroke="#3d4652" stroke-width="1.2"/>
+    <text x="104" y="226" text-anchor="middle" font-size="11.5" font-weight="600" fill="#434c58">3.4 px</text>
+    <text x="104" y="284" text-anchor="middle" font-size="13" font-weight="700" fill="#0f1318">① Dormant Stake</text>
+    <text x="104" y="303" text-anchor="middle" font-size="11.3" fill="#434c58">S = 0 · 3.4px unreviewed</text>
+
+    <!-- 演化箭头 1 -> 2 -->
+    <path d="M 168 206 L 198 206" fill="none" stroke="#5a6676" stroke-width="1.3"/>
+    <polygon points="198,202.5 205,206 198,209.5" fill="#5a6676"/>
+
+    <!-- ================= 阶段 ② 时间流逝风化 ================= -->
+    <polygon points="292,252 312,252 305,245 292,245" fill="#BCC7D6"/>
+    <rect x="210" y="252" width="118" height="10" rx="2" fill="#d9e1eb" stroke="#434c58" stroke-width="1.15"/>
+    <!-- 实心退落至下部 62% -->
+    <rect x="242" y="176" width="30" height="76" rx="1.5" fill="#d3e8fc" stroke="#17569e" stroke-width="1.25"/>
+    <rect x="272" y="176" width="20" height="76" rx="1.5" fill="#82b0e3" stroke="#17569e" stroke-width="1.25"/>
+    <!-- 上部虚线风化层 38% (总高 Z 不变 = 130) -->
+    <rect x="242" y="122" width="50" height="54" rx="1.5" fill="#eaf3fc" fill-opacity="0.35" stroke="#17569e" stroke-width="1.25" stroke-dasharray="4 3"/>
+    <line x1="272" y1="122" x2="272" y2="176" stroke="#17569e" stroke-width="1.15" stroke-dasharray="4 3"/>
+    <text x="269" y="108" text-anchor="middle" font-size="11.3" font-weight="600" fill="#17569e">Solid recedes · Ghost top</text>
+    <text x="269" y="284" text-anchor="middle" font-size="13" font-weight="700" fill="#0f1318">② Time Weathering</text>
+    <text x="269" y="303" text-anchor="middle" font-size="11.3" fill="#434c58">Δt↑ → R↓ · Crown Z fixed</text>
+
+    <!-- 演化箭头 2 -> 3 -->
+    <path d="M 336 182 L 366 182" fill="none" stroke="#0b7da8" stroke-width="1.4"/>
+    <polygon points="366,178.5 373,182 366,185.5" fill="#0b7da8"/>
+
+    <!-- ================= 阶段 ③ 遗忘边缘修缮 + 1/2/3/4 预浇筑标高副尺 ================= -->
+    <polygon points="444,252 468,252 459,244 444,244" fill="#BCC7D6"/>
+    <rect x="378" y="252" width="232" height="10" rx="2" fill="#d9e1eb" stroke="#1e2631" stroke-width="1.2"/>
+    <!-- 原风化层已重浇为实心 (y=122..252) -->
+    <rect x="394" y="122" width="30" height="130" rx="1.5" fill="#cbe3fb" stroke="#17569e" stroke-width="1.3"/>
+    <rect x="424" y="122" width="20" height="130" rx="1.5" fill="#6d9fd7" stroke="#17569e" stroke-width="1.3"/>
+    <!-- 顶部 3D 预浇筑目标虚线环 (例如悬停 3 良好 -> y=82) -->
+    <line x1="394" y1="122" x2="394" y2="82" stroke="#0b7da8" stroke-width="1.3" stroke-dasharray="3 2.2"/>
+    <line x1="424" y1="122" x2="424" y2="82" stroke="#0b7da8" stroke-width="1.3" stroke-dasharray="3 2.2"/>
+    <line x1="444" y1="122" x2="444" y2="82" stroke="#0b7da8" stroke-width="1.3" stroke-dasharray="3 2.2"/>
+    <rect x="394" y="82" width="50" height="11" rx="1.5" fill="#38ccf8" fill-opacity="0.22" stroke="#0b7da8" stroke-width="1.5"/>
+    <text x="419" y="72" text-anchor="middle" font-size="11.2" font-weight="700" fill="#0b7da8">Pre-pour target ring</text>
+
+    <!-- 平行 1/2/3/4 评分标高预测副尺 (x = 472) -->
+    <line x1="472" y1="54" x2="472" y2="252" stroke="#26303d" stroke-width="1.25"/>
+    <!-- 当前标高横桥 (y = 122) -->
+    <line x1="444" y1="122" x2="477" y2="122" stroke="#17569e" stroke-width="1.15" stroke-dasharray="3 2"/>
+    <circle cx="472" cy="122" r="2.8" fill="#f3f5f8" stroke="#17569e" stroke-width="1.5"/>
+    <!-- 向上拔高带与向下回落带 -->
+    <line x1="474.5" y1="122" x2="474.5" y2="62" stroke="#0b7da8" stroke-width="2.2" stroke-opacity="0.5"/>
+    <line x1="469.5" y1="122" x2="469.5" y2="156" stroke="#14181f" stroke-width="2" stroke-dasharray="2 2"/>
+
+    <!-- 四档预测胶囊标签 -->
+    <!-- 4 简单 (y=62) -->
+    <line x1="468" y1="62" x2="486" y2="62" stroke="#0b7da8" stroke-width="1.3"/>
+    <rect x="486" y="53" width="114" height="18" rx="3.5" fill="#f3f5f8" stroke="#0b7da8" stroke-width="1.15"/>
+    <text x="492" y="65.5" font-size="10.8" font-weight="700" fill="#0b7da8">4 Easy ↑+15px</text>
+
+    <!-- 3 良好 (y=87, 当前悬停高亮联动预浇筑顶环!) -->
+    <line x1="444" y1="87" x2="486" y2="87" stroke="#17569e" stroke-width="1.4"/>
+    <rect x="486" y="78" width="114" height="18" rx="3.5" fill="#e1eefc" stroke="#17569e" stroke-width="1.45"/>
+    <text x="492" y="90.5" font-size="10.8" font-weight="700" fill="#17569e">3 Good ↑+10px</text>
+
+    <!-- 2 困难 (y=112) -->
+    <line x1="468" y1="106" x2="478" y2="106" stroke="#3d4652" stroke-width="1.15"/>
+    <path d="M 478 106 L 482 113 L 486 113" fill="none" stroke="#3d4652" stroke-width="1.1"/>
+    <rect x="486" y="104" width="114" height="18" rx="3.5" fill="#f3f5f8" stroke="#3d4652" stroke-width="1.05"/>
+    <text x="492" y="116.5" font-size="10.8" font-weight="600" fill="#3d4652">2 Hard ↑+5px</text>
+
+    <!-- 1 重来 (y=156, 坍塌回落) -->
+    <line x1="468" y1="156" x2="486" y2="156" stroke="#14181f" stroke-width="1.3"/>
+    <rect x="486" y="147" width="114" height="18" rx="3.5" fill="#e8edf3" stroke="#14181f" stroke-width="1.2"/>
+    <text x="492" y="159.5" font-size="10.8" font-weight="700" fill="#14181f">1 Again ↓−6px</text>
+
+    <text x="494" y="284" text-anchor="middle" font-size="13" font-weight="700" fill="#0f1318">③ Edge-of-Forgetting Surge</text>
+    <text x="494" y="303" text-anchor="middle" font-size="11.3" fill="#434c58">Re-poured solid + ΔS surge</text>
+
+    <!-- 分支箭头 -> 阶段 ④ (当评 1 重来) -->
+    <path d="M 604 156 L 642 156" fill="none" stroke="#14181f" stroke-width="1.3" stroke-dasharray="3.5 2.5"/>
+    <polygon points="642,152.5 649,156 642,159.5" fill="#14181f"/>
+
+    <!-- ================= 阶段 ④ 遗忘坍塌与十字斜撑加固 ================= -->
+    <rect x="652" y="252" width="144" height="10" rx="2" fill="#d9e1eb" stroke="#1e2631" stroke-width="1.15"/>
+    <!-- 原高度虚线残影 (y=122..166) 展示坍塌回落幅度 -ΔZ -->
+    <rect x="696" y="122" width="54" height="44" rx="1.5" fill="none" stroke="#7d8a9b" stroke-width="1.1" stroke-dasharray="3 3"/>
+    <line x1="723" y1="127" x2="723" y2="159" stroke="#14181f" stroke-width="1.25"/>
+    <polygon points="719.5,157 723,164 726.5,157" fill="#14181f"/>
+    <text x="724" y="112" text-anchor="middle" font-size="11.2" font-weight="600" fill="#3d4652">Stability drop −ΔZ</text>
+
+    <!-- 坍塌后的加宽碳黑阶梯底座 + 十字抗震斜撑柱体 -->
+    <rect x="687" y="244" width="72" height="8" rx="1.5" fill="#c7d1de" stroke="#14181f" stroke-width="1.35"/>
+    <rect x="696" y="166" width="32" height="78" rx="1.5" fill="#dde5ef" stroke="#14181f" stroke-width="1.3"/>
+    <rect x="728" y="166" width="22" height="78" rx="1.5" fill="#99a8ba" stroke="#14181f" stroke-width="1.3"/>
+    <line x1="698" y1="168" x2="726" y2="242" stroke="#14181f" stroke-width="1.3"/>
+    <line x1="726" y1="168" x2="698" y2="242" stroke="#14181f" stroke-width="1.3"/>
+
+    <text x="724" y="284" text-anchor="middle" font-size="13" font-weight="700" fill="#0f1318">④ Lapse Collapse &amp; Bracing</text>
+    <text x="724" y="303" text-anchor="middle" font-size="11.3" fill="#434c58">Rated 1 Again · Drop + X-brace</text>
+  </g>
+</svg>

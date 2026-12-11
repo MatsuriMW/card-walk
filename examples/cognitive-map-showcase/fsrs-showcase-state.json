@@ -1,0 +1,279 @@
+{
+  "version": 6,
+  "note": "Card Walk 认知地图全特性演示排程快照（涵盖常青地标尖塔、明显风化虚框柱、高难度十字斜撑错卡、冰川青蓝新苗柱与未刷休眠矮桩）",
+  "cards": {
+    "u:#sc-fsrs01:0": {
+      "s": 215.0,
+      "d": 2.9,
+      "reps": 7,
+      "lapses": 0,
+      "ageDays": 5
+    },
+    "u:#sc-fsrs02:0": {
+      "s": 10.5,
+      "d": 5.1,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 36
+    },
+    "u:#sc-fsrs03:0": {
+      "s": 16.0,
+      "d": 4.6,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 44
+    },
+    "u:#sc-fsrs04:0": {
+      "s": 11.8,
+      "d": 8.6,
+      "reps": 5,
+      "lapses": 3,
+      "ageDays": 18
+    },
+    "u:#sc-fsrs05:0": {
+      "s": 42.0,
+      "d": 5.4,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 6
+    },
+    "u:#sc-fsrs06:0": {
+      "s": 2.3,
+      "d": 4.9,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-fsrs07:0": {
+      "s": 28.0,
+      "d": 4.1,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 3
+    },
+    "u:#sc-fsrs08:0": {
+      "s": 7.8,
+      "d": 7.7,
+      "reps": 4,
+      "lapses": 1,
+      "ageDays": 24
+    },
+    "u:#sc-fsrs10:0": {
+      "s": 64.0,
+      "d": 3.8,
+      "reps": 5,
+      "lapses": 0,
+      "ageDays": 8
+    },
+    "u:#sc-arch01:0": {
+      "s": 192.0,
+      "d": 3.1,
+      "reps": 7,
+      "lapses": 0,
+      "ageDays": 4
+    },
+    "u:#sc-arch02:0": {
+      "s": 34.0,
+      "d": 4.4,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 5
+    },
+    "u:#sc-arch05:0": {
+      "s": 12.4,
+      "d": 5.3,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 39
+    },
+    "u:#sc-arch06:0": {
+      "s": 9.2,
+      "d": 8.3,
+      "reps": 4,
+      "lapses": 2,
+      "ageDays": 9
+    },
+    "u:#sc-arch07:0": {
+      "s": 21.5,
+      "d": 4.7,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 4
+    },
+    "u:#sc-arch08:0": {
+      "s": 2.4,
+      "d": 4.8,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-arch09:0": {
+      "s": 14.2,
+      "d": 5.5,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 35
+    },
+    "u:#sc-arch11:0": {
+      "s": 48.0,
+      "d": 4.2,
+      "reps": 5,
+      "lapses": 0,
+      "ageDays": 6
+    },
+    "u:#sc-jnl02:0": {
+      "s": 19.0,
+      "d": 4.9,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 38
+    },
+    "u:#sc-jnl08:0": {
+      "s": 1.8,
+      "d": 5.6,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-sys01:0": {
+      "s": 168.0,
+      "d": 3.5,
+      "reps": 6,
+      "lapses": 0,
+      "ageDays": 5
+    },
+    "u:#sc-sys02:0": {
+      "s": 13.5,
+      "d": 8.8,
+      "reps": 5,
+      "lapses": 3,
+      "ageDays": 28
+    },
+    "u:#sc-sys04:0": {
+      "s": 36.0,
+      "d": 4.6,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 4
+    },
+    "u:#sc-sys05:0": {
+      "s": 11.0,
+      "d": 5.8,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 34
+    },
+    "u:#sc-sys07:0": {
+      "s": 8.4,
+      "d": 7.9,
+      "reps": 4,
+      "lapses": 2,
+      "ageDays": 6
+    },
+    "u:#sc-sys08:0": {
+      "s": 26.0,
+      "d": 4.3,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 3
+    },
+    "u:#sc-sys09:0": {
+      "s": 9.6,
+      "d": 8.4,
+      "reps": 4,
+      "lapses": 2,
+      "ageDays": 25
+    },
+    "u:#sc-sys10:0": {
+      "s": 2.3,
+      "d": 4.8,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-ai01:0": {
+      "s": 145.0,
+      "d": 3.4,
+      "reps": 6,
+      "lapses": 0,
+      "ageDays": 4
+    },
+    "u:#sc-ai02:0": {
+      "s": 24.0,
+      "d": 4.9,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 42
+    },
+    "u:#sc-ai04:0": {
+      "s": 39.0,
+      "d": 4.0,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 3
+    },
+    "u:#sc-ai05:0": {
+      "s": 2.5,
+      "d": 4.5,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-ai06:0": {
+      "s": 10.2,
+      "d": 7.6,
+      "reps": 4,
+      "lapses": 1,
+      "ageDays": 26
+    },
+    "u:#sc-jnl03:0": {
+      "s": 15.5,
+      "d": 5.2,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 3
+    },
+    "u:#sc-quant01:0": {
+      "s": 176.0,
+      "d": 3.2,
+      "reps": 6,
+      "lapses": 0,
+      "ageDays": 5
+    },
+    "u:#sc-quant02:0": {
+      "s": 18.0,
+      "d": 5.4,
+      "reps": 3,
+      "lapses": 0,
+      "ageDays": 40
+    },
+    "u:#sc-quant04:0": {
+      "s": 12.0,
+      "d": 8.1,
+      "reps": 5,
+      "lapses": 2,
+      "ageDays": 12
+    },
+    "u:#sc-quant05:0": {
+      "s": 52.0,
+      "d": 4.5,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 7
+    },
+    "u:#sc-jnl04:0": {
+      "s": 2.3,
+      "d": 4.9,
+      "reps": 1,
+      "lapses": 0,
+      "ageDays": 0
+    },
+    "u:#sc-jnl01:0": {
+      "s": 31.0,
+      "d": 4.2,
+      "reps": 4,
+      "lapses": 0,
+      "ageDays": 3
+    }
+  }
+}

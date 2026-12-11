@@ -1,0 +1,60 @@
+<svg viewBox="0 0 840 318" width="840" height="318" xmlns="http://www.w3.org/2000/svg">
+  <rect x="1" y="1" width="838" height="316" rx="10" fill="#f3f5f8" stroke="#cfd8e3" stroke-width="1.2"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Segoe UI', sans-serif">
+    <text x="420" y="27" text-anchor="middle" font-size="13" font-weight="700" fill="#3d4652">Log-Compressed Pillar Elevation Tiers Z(S, reps) &amp; Cool-Monochrome Maturity Scale (74px Cap)</text>
+    <!-- 74px 封顶基准线与地坪基线 -->
+    <line x1="46" y1="74" x2="792" y2="74" stroke="#8fa0b5" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="790" y="69" text-anchor="end" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#39658c">MAX CAP = 74.0 px (log₂ Damping)</text>
+    <rect x="44" y="236" width="750" height="10" rx="2.5" fill="#d7e0ea" stroke="#26303d" stroke-width="1.2"/>
+    <path d="M 92 225 L 214 197 L 336 170 L 458 146 L 580 110 L 702 74" fill="none" stroke="#0b7da8" stroke-width="1.5" stroke-dasharray="5 3.5" stroke-opacity="0.72"/>
+    <polygon points="66,225 76,219 126,219 118,225" fill="#eaf3fe" stroke="#3d4652" stroke-width="1.1"/>
+    <rect x="66" y="225" width="31" height="11" rx="1.2" fill="#e2e7ef" stroke="#3d4652" stroke-width="1.25"/>
+    <rect x="97" y="225" width="21" height="11" rx="1.2" fill="#b5bfcc" stroke="#3d4652" stroke-width="1.25"/>
+    <text x="92" y="213" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#3d4652">3.4 px</text>
+    <text x="92" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">Dormant Stake</text>
+    <text x="92" y="280" text-anchor="middle" font-size="11" fill="#434c58">S = 0 · reps = 0</text>
+    <text x="92" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Graphite flat stake</text>
+    <polygon points="240,236 252.7,236 246.7,229 240,229" fill="#BCC7D6"/>
+    <polygon points="188,197 198,191 248,191 240,197" fill="#eaf3fe" stroke="#0b7da8" stroke-width="1.1"/>
+    <rect x="188" y="197" width="31" height="39" rx="1.2" fill="#d3f0fa" stroke="#0b7da8" stroke-width="1.25"/>
+    <rect x="219" y="197" width="21" height="39" rx="1.2" fill="#7cc7e8" stroke="#0b7da8" stroke-width="1.25"/>
+    <text x="214" y="185" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#0b7da8">17.8 px</text>
+    <text x="214" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">First Recall</text>
+    <text x="214" y="280" text-anchor="middle" font-size="11" fill="#434c58">S ≈ 2.3d · Good</text>
+    <text x="214" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Glacier-cyan sprout</text>
+    <polygon points="362,236 377.9,236 371.9,229 362,229" fill="#BCC7D6"/>
+    <polygon points="310,170 320,164 370,164 362,170" fill="#eaf3fe" stroke="#2f76b8" stroke-width="1.1"/>
+    <rect x="310" y="170" width="31" height="66" rx="1.2" fill="#d2e7fc" stroke="#2f76b8" stroke-width="1.25"/>
+    <rect x="341" y="170" width="21" height="66" rx="1.2" fill="#7eb0e2" stroke="#2f76b8" stroke-width="1.25"/>
+    <text x="336" y="158" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#2f76b8">29.4 px</text>
+    <text x="336" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">2-Week Solid</text>
+    <text x="336" y="280" text-anchor="middle" font-size="11" fill="#434c58">S ≈ 14d · 3 reps</text>
+    <text x="336" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Steel-blue column</text>
+    <polygon points="484,236 502.8,236 496.8,229 484,229" fill="#BCC7D6"/>
+    <polygon points="432,146 442,140 492,140 484,146" fill="#eaf3fe" stroke="#17569e" stroke-width="1.1"/>
+    <rect x="432" y="146" width="31" height="90" rx="1.2" fill="#cbe3fb" stroke="#17569e" stroke-width="1.25"/>
+    <rect x="463" y="146" width="21" height="90" rx="1.2" fill="#6b9ed8" stroke="#17569e" stroke-width="1.25"/>
+    <text x="458" y="134" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#17569e">38.6 px</text>
+    <text x="458" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">Monthly Tower</text>
+    <text x="458" y="280" text-anchor="middle" font-size="11" fill="#434c58">S ≈ 30d · 4 reps</text>
+    <text x="458" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Prussian-cobalt pillar</text>
+    <polygon points="606,236 629.1,236 623.1,229 606,229" fill="#BCC7D6"/>
+    <polygon points="554,110 564,104 614,104 606,110" fill="#eaf3fe" stroke="#17569e" stroke-width="1.1"/>
+    <rect x="554" y="110" width="31" height="126" rx="1.2" fill="#c2defb" stroke="#17569e" stroke-width="1.25"/>
+    <rect x="585" y="110" width="21" height="126" rx="1.2" fill="#588ecc" stroke="#17569e" stroke-width="1.25"/>
+    <text x="580" y="98" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#17569e">54.2 px</text>
+    <text x="580" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">Quarterly Core</text>
+    <text x="580" y="280" text-anchor="middle" font-size="11" fill="#434c58">S ≈ 90d · 6 reps</text>
+    <text x="580" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Deep-cobalt high-rise</text>
+    <polygon points="728,236 754.0,236 748.0,229 728,229" fill="#BCC7D6"/>
+    <polygon points="676,74 686,68 736,68 728,74" fill="#eaf3fe" stroke="#17569e" stroke-width="1.1"/>
+    <rect x="676" y="74" width="31" height="162" rx="1.2" fill="#b8d9fa" stroke="#17569e" stroke-width="1.25"/>
+    <rect x="707" y="74" width="21" height="162" rx="1.2" fill="#4980c2" stroke="#17569e" stroke-width="1.25"/>
+    <line x1="704" y1="48" x2="704" y2="71" stroke="#14181f" stroke-width="1.3"/>
+    <polygon points="704,36 709.5,43 704,50 698.5,43" fill="#17569e" stroke="#14181f" stroke-width="1.05"/>
+    <text x="702" y="30" text-anchor="middle" font-family="'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="11.2" font-weight="700" fill="#17569e">68–74 px</text>
+    <text x="702" y="263" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f1318">Evergreen Cap</text>
+    <text x="702" y="280" text-anchor="middle" font-size="11" fill="#434c58">S ≥ 180d · Landmark</text>
+    <text x="702" y="297" text-anchor="middle" font-size="10.5" fill="#5a6676">Capped tower + spire</text>
+  </g>
+</svg>
