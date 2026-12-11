@@ -143,6 +143,9 @@ export function findExistingCardMatch(cand, candTokens, indexed) {
     return best ? { card: best, ref: `${best.file.path}#L${best.line + 1}`, matchKind: "overlap" } : null;
 }
 
+export const ALPHA_TOPIC_BONUS = 12;
+const OBSOLETE_TOPIC_PENALTY = 10;
+
 export function parseDeltaLogEntries(raw) {
     const out = [];
     for (const line of String(raw || "").split(/\r?\n/)) {
@@ -150,10 +153,49 @@ export function parseDeltaLogEntries(raw) {
         if (!m) continue;
         const tail = m[3] || "";
         const tm = /^\s*\[([a-z0-9_-]+)\]/i.exec(tail);
+        const lm = /\[\[([^\]|#\r\n]+)(?:[|#][^\]]*)?\]\]/.exec(tail);
         const sm = /\s·\s([^\r\n]+)$/.exec(tail);
-        out.push({ date: m[1], key: m[2], tag: tm ? tm[1].toLowerCase() : "", src: sm ? sm[1].trim() : "", line });
+        const topic = lm ? lm[1].trim() : "";
+        out.push({ date: m[1], key: m[2], tag: tm ? tm[1].toLowerCase() : "", topic, src: sm ? sm[1].trim() : "", line });
     }
     return out;
+}
+
+const normTopic = (s) => String(s || "").trim().split("/").pop().toLowerCase();
+
+export function buildAlphaProfile(helpedRaw = "", retiredRaw = "") {
+    const helpedTopics = new Map(), helpedKeys = new Set(), obsoleteKeys = new Set(), obsoleteTopics = new Set();
+    for (const e of parseDeltaLogEntries(helpedRaw)) {
+        if (e.key) helpedKeys.add(e.key);
+        const tp = normTopic(e.topic);
+        if (tp.length >= 2) helpedTopics.set(tp, (helpedTopics.get(tp) || 0) + 1);
+    }
+    for (const e of parseDeltaLogEntries(retiredRaw)) {
+        if (e.tag !== "merged" && e.key && !helpedKeys.has(e.key)) obsoleteKeys.add(e.key);
+        const tp = normTopic(e.topic);
+        if (e.tag === "obsolete" && tp.length >= 2 && !helpedTopics.has(tp)) obsoleteTopics.add(tp);
+    }
+    return { helpedTopics, helpedKeys, obsoleteKeys, obsoleteTopics };
+}
+
+export function scoreAlphaSignal(cand, alphaProfile) {
+    if (!cand || !alphaProfile) return { bonus: 0, helpedHits: 0, obsolete: false };
+    const probes = new Set();
+    for (const p of cand.projects || []) { const k = normTopic(p); if (k.length >= 2) probes.add(k); }
+    for (const m of String(cand.text || "").matchAll(/\[\[([^\]|#\n]+)(?:[|#][^\]]*)?\]\]/g)) {
+        const k = normTopic(m[1]);
+        if (k.length >= 2) probes.add(k);
+    }
+    const qk = normTopic(cand.query);
+    if (qk.length >= 2) probes.add(qk);
+    let helpedHits = 0, hitObsolete = false;
+    for (const k of probes) {
+        if (alphaProfile.helpedTopics?.has(k)) helpedHits += alphaProfile.helpedTopics.get(k);
+        else if (alphaProfile.obsoleteTopics?.has(k)) hitObsolete = true;
+    }
+    if (helpedHits > 0) return { bonus: ALPHA_TOPIC_BONUS + Math.min(6, (helpedHits - 1) * 3), helpedHits, obsolete: false };
+    if (hitObsolete && cand.tier !== "P0" && !cand.isBtw) return { bonus: -OBSOLETE_TOPIC_PENALTY, helpedHits: 0, obsolete: true };
+    return { bonus: 0, helpedHits: 0, obsolete: false };
 }
 
 export function countRecentEntries(raw, startIso, endIso) {
@@ -191,7 +233,7 @@ export function extractPastedChatCandidates(raw, { todayIso = "", classifyFn, de
             key: deltaKeyFn(`paste\n${i + 1}\n${cls.text}`),
             tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
             source: "paste", reasons: cls.reasons, projects: [], seen: 1,
-            src: `paste#T${out.length + 1}`, date: todayIso, query: cls.queryHint,
+            src: `paste#T${out.length + 1}`, date: todayIso, conceptHint: cls.conceptHint, query: cls.queryHint,
             text: redactFn(cls.text, 600), answer: redactFn(nextAns, 400),
             prevAsk: "", suggestedType: cls.suggestedType,
         });

@@ -35,124 +35,6 @@ module.exports = __toCommonJS(main_exports);
 var obsidian = __toESM(require("obsidian"), 1);
 var import_obsidian18 = require("obsidian");
 
-// src/constants.js
-var VIEW = "card-walk";
-var SB_ID = "second-brain-local";
-var WALK_RANGES = [
-  ["7d", "r7", 7],
-  ["30d", "r30", 30],
-  ["all", "rAll", 0]
-];
-var RELAY_KEYS = {
-  hb: "cw:hb",
-  snap: "cw:snap",
-  snapv: "cw:snapv",
-  ans: "cw:ans",
-  goal: "cw:goal"
-};
-var ANKI_LIVE = "-is:suspended -is:buried";
-var CARD_MAX_MS = 60 * 1e3;
-var PHONE_ACTIVE_MS = 3 * 60 * 1e3;
-var ONLINE_MS = 150 * 1e3;
-var POOL_TTL_MS = 10 * 60 * 1e3;
-var DUE_TTL_MS = 2 * 60 * 1e3;
-var PACING_TTL_MS = 10 * 60 * 1e3;
-var FSRS_SAVE_DEBOUNCE_MS = 1500;
-var FSRS_REVLOG_CAP = 5e4;
-var FSRS_STATE_FILE = "fsrs-state.json";
-var FSRS_REVLOG_FILE = "fsrs-revlog.csv";
-var INBOX_STALE_DAYS = 14;
-var INBOX_BADGE_CAP = 10;
-var REVIEW_DAYS_TTL_MS = 5 * 60 * 1e3;
-var SESSION_IDLE_MS = 3 * 60 * 1e3;
-var SESSION_MERGE_MS = 10 * 60 * 1e3;
-var SYNC_DEBOUNCE_MS = 3 * 60 * 1e3;
-var CLAIM_STALE_MS = 5 * 60 * 1e3;
-var ANSWER_TTL_MS = 7 * 864e5;
-var MINE_TTL_MS = 3 * 864e5;
-var RECENT_HALF_LIFE_MS = 90 * 864e5;
-var SNAP_SOON_MS = 2e3;
-var ANKI_TIMEOUT_MS = 4e3;
-var ANKI_PROBE_TIMEOUT_MS = 1200;
-var ANKI_SYNC_TIMEOUT_MS = 120 * 1e3;
-var RELAY_TIMEOUT_MS = 12e3;
-var TUTOR_TIMEOUT_MS = 45e3;
-var GOAL_FX_SUPPRESS_MS = 1500;
-var VETERAN_MIN_DAYS = 90;
-var BURN_MIN_DAYS = 180;
-var DAY_PLAY_DAYS = 7;
-var LEECH_IDS_CAP = 100;
-var REST_PASS_EVERY = 5;
-var REST_PASS_MAX = 2;
-var MATURE_SCENARIO_MIN_DAYS = 14;
-var MERGE_BASKET_MAX = 5;
-var GLIDE_MS = 260;
-var GLIDE_EASE = "cubic-bezier(.2,.8,.2,1)";
-var LIVE_SEL = ".cw-walk:not(.is-leaving):not(.is-exiting)";
-var DEFAULTS = {
-  journalFolder: "",
-  excludeFolders: "",
-  privateLinks: "",
-  reviewCount: 5,
-  reviewGoal: 20,
-  recentBoost: 1,
-  dueBoost: 1,
-  subjectBoost: {},
-  boostLinks: "",
-  linkBoost: 3,
-  subjects: "",
-  langPattern: "",
-  langExcept: "",
-  langGuess: false,
-  knowledgeFolders: "",
-  ankiReview: true,
-  ankiUrl: "http://127.0.0.1:8765",
-  durationCheck: false,
-  ankiAutoSync: false,
-  reviewLog: false,
-  reviewLogTemplate: "",
-  fxSound: true,
-  fxAnim: true,
-  fxVolume: 40,
-  autoOpen: false,
-  relayUrl: "",
-  relayToken: "",
-  cardTypes: "",
-  typeBoost: {},
-  inboxFolder: "",
-  inboxPromoteTarget: "",
-  inboxInsertBefore: "",
-  inboxWeeklyBudget: 7,
-  deltaCustomTriggers: "",
-  deltaCustomIgnore: "",
-  leechThreshold: 4,
-  pausedSubjects: [],
-  schedulerMode: "local",
-  ankiPrompt: "",
-  fsrsRetention: 0.9,
-  fsrsMaxInterval: 36500,
-  fsrsLearnSteps: "1m, 10m",
-  fsrsRelearnSteps: "10m",
-  fsrsWeights: "",
-  fsrsSubjectWeights: "",
-  fsrsEasyDays: "",
-  fsrsBurySiblings: false,
-  fsrsFuzz: true,
-  gamifyEnabled: true,
-  fxPack: "marimba",
-  simpleRating: false,
-  gamifyRestPass: true,
-  swipeGesture: "off",
-  gamepadEnabled: false,
-  interludeFolder: "",
-  interludeEvery: 10,
-  tutorEngine: "auto",
-  tutorProvider: "openai",
-  tutorBaseUrl: "",
-  tutorModel: "",
-  tutorApiKey: ""
-};
-
 // src/card-meta.js
 var CT_TAG_STRIP_RE = /[ \t]*#ct\/[a-z0-9-]+(?![\w-])/gi;
 var CW_COMMENT_STRIP_RE = /[ \t]*<!--\s*cw:[\s\S]*?-->/gi;
@@ -516,6 +398,8 @@ function findExistingCardMatch(cand, candTokens, indexed) {
   }
   return best ? { card: best, ref: `${best.file.path}#L${best.line + 1}`, matchKind: "overlap" } : null;
 }
+var ALPHA_TOPIC_BONUS = 12;
+var OBSOLETE_TOPIC_PENALTY = 10;
 function parseDeltaLogEntries(raw) {
   const out = [];
   for (const line of String(raw || "").split(/\r?\n/)) {
@@ -523,10 +407,49 @@ function parseDeltaLogEntries(raw) {
     if (!m) continue;
     const tail = m[3] || "";
     const tm = /^\s*\[([a-z0-9_-]+)\]/i.exec(tail);
+    const lm = /\[\[([^\]|#\r\n]+)(?:[|#][^\]]*)?\]\]/.exec(tail);
     const sm = /\s·\s([^\r\n]+)$/.exec(tail);
-    out.push({ date: m[1], key: m[2], tag: tm ? tm[1].toLowerCase() : "", src: sm ? sm[1].trim() : "", line });
+    const topic = lm ? lm[1].trim() : "";
+    out.push({ date: m[1], key: m[2], tag: tm ? tm[1].toLowerCase() : "", topic, src: sm ? sm[1].trim() : "", line });
   }
   return out;
+}
+var normTopic = (s) => String(s || "").trim().split("/").pop().toLowerCase();
+function buildAlphaProfile(helpedRaw = "", retiredRaw = "") {
+  const helpedTopics = /* @__PURE__ */ new Map(), helpedKeys = /* @__PURE__ */ new Set(), obsoleteKeys = /* @__PURE__ */ new Set(), obsoleteTopics = /* @__PURE__ */ new Set();
+  for (const e of parseDeltaLogEntries(helpedRaw)) {
+    if (e.key) helpedKeys.add(e.key);
+    const tp = normTopic(e.topic);
+    if (tp.length >= 2) helpedTopics.set(tp, (helpedTopics.get(tp) || 0) + 1);
+  }
+  for (const e of parseDeltaLogEntries(retiredRaw)) {
+    if (e.tag !== "merged" && e.key && !helpedKeys.has(e.key)) obsoleteKeys.add(e.key);
+    const tp = normTopic(e.topic);
+    if (e.tag === "obsolete" && tp.length >= 2 && !helpedTopics.has(tp)) obsoleteTopics.add(tp);
+  }
+  return { helpedTopics, helpedKeys, obsoleteKeys, obsoleteTopics };
+}
+function scoreAlphaSignal(cand, alphaProfile) {
+  if (!cand || !alphaProfile) return { bonus: 0, helpedHits: 0, obsolete: false };
+  const probes = /* @__PURE__ */ new Set();
+  for (const p of cand.projects || []) {
+    const k = normTopic(p);
+    if (k.length >= 2) probes.add(k);
+  }
+  for (const m of String(cand.text || "").matchAll(/\[\[([^\]|#\n]+)(?:[|#][^\]]*)?\]\]/g)) {
+    const k = normTopic(m[1]);
+    if (k.length >= 2) probes.add(k);
+  }
+  const qk = normTopic(cand.query);
+  if (qk.length >= 2) probes.add(qk);
+  let helpedHits = 0, hitObsolete = false;
+  for (const k of probes) {
+    if (alphaProfile.helpedTopics?.has(k)) helpedHits += alphaProfile.helpedTopics.get(k);
+    else if (alphaProfile.obsoleteTopics?.has(k)) hitObsolete = true;
+  }
+  if (helpedHits > 0) return { bonus: ALPHA_TOPIC_BONUS + Math.min(6, (helpedHits - 1) * 3), helpedHits, obsolete: false };
+  if (hitObsolete && cand.tier !== "P0" && !cand.isBtw) return { bonus: -OBSOLETE_TOPIC_PENALTY, helpedHits: 0, obsolete: true };
+  return { bonus: 0, helpedHits: 0, obsolete: false };
 }
 function countRecentEntries(raw, startIso, endIso) {
   let n = 0;
@@ -575,6 +498,7 @@ ${cls.text}`),
       seen: 1,
       src: `paste#T${out.length + 1}`,
       date: todayIso,
+      conceptHint: cls.conceptHint,
       query: cls.queryHint,
       text: redactFn(cls.text, 600),
       answer: redactFn(nextAns, 400),
@@ -591,12 +515,19 @@ function buildCwComment({ src = "", cool = "", seen = 1, reason = "", key = "" }
   const parts = [src && `src=${sanitizeCwVal(src)}`, seen > 1 && `seen=${seen}`, cool && `cool=${sanitizeCwVal(cool)}`, reason && `reason=${sanitizeCwVal(reason)}`, key && `key=${sanitizeCwVal(key)}`].filter(Boolean);
   return parts.length ? `<!-- cw:${parts.join(";")} -->` : "";
 }
+var QUESTION_CLAUSE_LEAD_RE = /^(?:为什么|为啥|为何|怎么|如何|原以为|我以为|误以为|是不是|能不能|要不要|有没有|\bwhy\b|\bhow\b|\bwhat\b)/i;
 function buildTemplateDraft(cand, { coolIso = "", style = "card", typeTag = "", reasonLabel = "" } = {}) {
   const tag = /^#ct\/[a-z0-9-]+$/i.test(typeTag) ? typeTag.toLowerCase() : cand.suggestedType || "#ct/term";
   const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-  const topic = (cand.query || cand.text || "").replace(/\s+/g, " ").trim().slice(0, 48);
-  const linkPrefix = cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : topic && !topic.includes("[[") ? `[[${topic}]] ` : "";
   const q = String(cand.text || "").replace(/\s+/g, " ").trim(), ans = String(cand.answer || "").replace(/\r\n/g, "\n").trim();
+  const hasWiki = /\[\[[^\]\n]+\]\]/.test(q);
+  const proj = String(cand.projects?.[0] || "").replace(/[[\]]/g, "").trim();
+  const hint = String(cand.conceptHint || "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+  const qHint = String(cand.query || "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+  const qStem = q.replace(/[？?。！!]+$/g, "").trim();
+  const cleanQuery = qHint && qHint.length <= 20 && qHint !== qStem && !/[？?。！!；;：:，,]/.test(qHint) && !QUESTION_CLAUSE_LEAD_RE.test(qHint) ? qHint : "";
+  const topic = proj || (hint.length <= 24 ? hint : "") || cleanQuery;
+  const linkPrefix = !hasWiki && topic ? `[[${topic}]] ` : "";
   if (style === "cloze") {
     const ansOne = (ans.split("\n")[0] || topic || "核心要点").replace(/==/g, "").slice(0, 120);
     return `- ${linkPrefix}${q}：==${ansOne}== ${tag}${cw ? " " + cw : ""}`;
@@ -740,13 +671,14 @@ var CONTEXT_Q_RE = /(?:^(?:这人|这个人|他|她|对方|楼主|评论区|上�
 var DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|主包|体积红线|计时漏判|仅约\s*\d+\s*KB|插件配置|环境变量|硬编码路径|发版前|检查清单|版本号|双目标构建|脱敏校验|不可共享|绕法|快捷键|Windows\s*runner|POSIX\s*路径|path\.resolve|默认展开|折叠的空栏|点击.{0,8}按钮|设置\s*[→>])/i;
 var TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
 var VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
+var PIN_MARK_RE = /^(?:Pin[：:\s]|📌\s*)(.{4,450})$/i;
 var DIGEST_HEAD_RE = /^\s*-\s+昨天的问题[｜|](.*)$/;
 var DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
 var INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
 var AI_HEAD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)*(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?🤖(?:\s|$)/i;
 var AI_ROUND_RE = /^\s*(?:[-*+]|\d+[.)])\s+第\d+轮[：:]\s*\*\*任务\*\*[：:]\s*([\s\S]*?)(?:[；;]\s*\*\*结论\*\*[：:]\s*([\s\S]*?))?(?:\s*<!--[\s\S]*?-->)?\s*$/;
 var BTW_LOG_RE = /^\s*(?:[-*+]|\d+[.)])\s+💡\s*(?:旁问|Side Q)[：:]/;
-var EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|(?:术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:])/;
+var EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|📌\s*|(?:Pin|术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:\s])/i;
 var CARD_OR_CLOZE_RE = /==[^=\n]+==|(?:^|\s)#card(?:\s|$)/;
 function unwrapPromptWrappers(raw) {
   const s = String(raw || ""), m = s.match(/<(?:user_message|user_query|USER_REQUEST)>\s*([\s\S]*?)\s*<\/(?:user_message|user_query|USER_REQUEST)>/i);
@@ -894,12 +826,12 @@ function safeLineSrc(relPath, lineStr, lineNo) {
   const bm = /\s\^([\w-]+)\s*$/.exec(lineStr || "");
   return bm && !INTERNAL_ID_RE.test(bm[1]) ? `${relPath}#^${bm[1]}` : `${relPath}#L${lineNo}`;
 }
-function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, privateRe = null, customRules = null } = {}) {
+function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, markerOnly = false, privateRe = null, customRules = null } = {}) {
   const content = String(raw || "");
   if (/^---\r?\n[\s\S]*?\bprivate\s*:\s*true\b[\s\S]*?\r?\n---/.test(content)) return [];
   const lines = content.split(/\r?\n/), out = [], ig = customRules?.ignore || [];
   const outOfRange = (d) => startDate && d < startDate || endDate && d > endDate;
-  let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
+  let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "", curDate = fileDate;
   const indentOf = (l) => (l.match(/^\s*/)?.[0] || "").replace(/\t/g, "    ").length;
   const collectAnswer = (startIdx, baseIndent, { stopOnMarkers = false } = {}) => {
     const ans = [];
@@ -907,8 +839,7 @@ function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endD
     while (k < lines.length) {
       const nl = lines[k], nfm = /^\s*(`{3,}|~{3,})/.exec(nl);
       if (nfm) {
-        if (subFence === null) subFence = nfm[1][0];
-        else if (subFence === nfm[1][0]) subFence = null;
+        subFence = subFence === null ? nfm[1][0] : subFence === nfm[1][0] ? null : subFence;
         k++;
         continue;
       }
@@ -941,11 +872,17 @@ function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endD
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i], fm = /^\s*(`{3,}|~{3,})/.exec(line);
     if (fm) {
-      if (fence === null) fence = fm[1][0];
-      else if (fence === fm[1][0]) fence = null;
+      fence = fence === null ? fm[1][0] : fence === fm[1][0] ? null : fence;
       continue;
     }
     if (fence !== null) continue;
+    if (markerOnly) {
+      const hdm = /^#{1,4}\s*(?:\[\[)?(\d{4})[-_](\d{2})[-_](\d{2})/.exec(line);
+      if (hdm) {
+        curDate = `${hdm[1]}-${hdm[2]}-${hdm[3]}`;
+        continue;
+      }
+    }
     if (/<!--\s*agent-deck:layout:start\s*-->/i.test(line)) {
       inLayout = true;
       continue;
@@ -956,7 +893,7 @@ function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endD
       privIndent = -1;
       continue;
     }
-    if (inLayout && !includeAiRounds) continue;
+    if (inLayout && !includeAiRounds && !markerOnly) continue;
     const isList = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), w = indentOf(line);
     if (privIndent >= 0) {
       if (!line.trim() || w > privIndent) continue;
@@ -966,13 +903,13 @@ function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endD
       privIndent = w;
       continue;
     }
-    if (aiIndent >= 0) {
+    if (!markerOnly && aiIndent >= 0) {
       if (isList && w > aiIndent) {
-        if (includeAiRounds && !outOfRange(fileDate)) {
+        if (includeAiRounds && !outOfRange(curDate)) {
           const rm = AI_ROUND_RE.exec(line), cls2 = rm && classifyQuestion(rm[1], { mode: "transcript", customRules });
           if (cls2) push(`ai
 ${relPath}
-${cls2.text}`, line, i + 1, fileDate, {
+${cls2.text}`, line, i + 1, curDate, {
             tier: cls2.tier,
             baseScore: cls2.baseScore,
             score: cls2.score,
@@ -991,77 +928,83 @@ ${cls2.text}`, line, i + 1, fileDate, {
       if (!isList && line.trim() && w > 0) continue;
       aiIndent = -1;
     }
-    if (inLayout) {
-      if (!outOfRange(fileDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
+    if (!markerOnly && inLayout) {
+      if (!outOfRange(curDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
       continue;
     }
-    if (digestMode && (isList && w <= digestIndent || !isList && /^\S/.test(line))) digestMode = false;
-    const dh = DIGEST_HEAD_RE.exec(line);
-    if (dh) {
-      digestMode = true;
-      digestIndent = w;
-      const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
-      digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
-      continue;
-    }
-    if (digestMode && isList && w > digestIndent) {
-      const wantDate = digestOrigin || fileDate;
-      if (!outOfRange(wantDate)) {
-        const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
-        const sub = collectAnswer(i, w);
-        if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest
+    if (!markerOnly) {
+      if (digestMode && (isList && w <= digestIndent || !isList && /^\S/.test(line))) digestMode = false;
+      const dh = DIGEST_HEAD_RE.exec(line);
+      if (dh) {
+        digestMode = true;
+        digestIndent = w;
+        const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
+        digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
+        continue;
+      }
+      if (digestMode && isList && w > digestIndent) {
+        const wantDate = digestOrigin || curDate;
+        if (!outOfRange(wantDate)) {
+          const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
+          const sub = collectAnswer(i, w);
+          if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest
 ${relPath}
 ${qText}`, line, i + 1, wantDate, {
-          tier: "P0",
-          baseScore: 90,
-          score: 90,
-          isBtw: false,
-          source: "journal:digest",
-          reasons: ["digest"],
-          query: pickQueryHint(qText, false, qText, qText),
-          text: redactText(qText, 600),
-          answer: redactText(sub.answer, 400),
-          suggestedType: "#ct/term"
-        });
-        i = sub.endIdx;
+            tier: "P0",
+            baseScore: 90,
+            score: 90,
+            isBtw: false,
+            source: "journal:digest",
+            reasons: ["digest"],
+            query: pickQueryHint(qText, false, qText, qText),
+            text: redactText(qText, 600),
+            answer: redactText(sub.answer, 400),
+            suggestedType: "#ct/term"
+          });
+          i = sub.endIdx;
+        }
+        continue;
       }
-      continue;
     }
-    if (outOfRange(fileDate) || !isList) continue;
+    if (outOfRange(curDate) || !isList) continue;
     if (AI_HEAD_RE.test(line)) {
-      aiIndent = w;
+      if (markerOnly) {
+        const dm = /(\d{4})[-_](\d{2})[-_](\d{2})/.exec(line);
+        if (dm) curDate = `${dm[1]}-${dm[2]}-${dm[3]}`;
+      } else aiIndent = w;
       continue;
     }
     if (CARD_OR_CLOZE_RE.test(line) || BTW_LOG_RE.test(line)) continue;
-    const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body);
+    const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body), pinM = PIN_MARK_RE.exec(body);
     const isQMark = /^\s*(?:[-*+]|\d+[.)])\s+❓(?:\s|$)/.test(line), isAns = /^\s*(?:[-*+]|\d+[.)])\s+✍️\s*答[：:]/.test(line);
-    if (termM || verifyM || isQMark || isAns) {
+    if (termM || verifyM || pinM || isQMark || isAns) {
       if (ig.length && matchCustomRule(body, ig)) continue;
-      const baseScore = isAns ? 65 : 100;
+      const baseScore = isAns ? 65 : 100, cleanBody = pinM ? pinM[1].trim() : body;
       const sub = collectAnswer(i, w, { stopOnMarkers: true });
       if (!sub.hasPriv) push(`marker
 ${relPath}
-${body}`, line, i + 1, fileDate, {
+${cleanBody}`, line, i + 1, curDate, {
         tier: isAns ? "P1" : "P0",
         baseScore,
         score: baseScore,
         isBtw: false,
-        source: "journal:marker",
-        reasons: [termM ? "termFix" : verifyM ? "verify" : isQMark ? "qMark" : "userAns"],
-        query: termM ? termM[1].trim() : pickQueryHint(body, false, body, body),
-        text: redactText(body, 600),
+        source: markerOnly ? "deck:done" : "journal:marker",
+        reasons: [termM ? "termFix" : verifyM || pinM ? "verify" : isQMark ? "qMark" : "userAns"],
+        query: termM ? termM[1].trim() : pickQueryHint(cleanBody, false, cleanBody, cleanBody),
+        text: redactText(cleanBody, 600),
         answer: redactText(sub.answer, 400),
-        suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term"
+        suggestedType: termM ? "#ct/correction" : verifyM || pinM ? "#ct/check" : "#ct/term"
       });
       i = sub.endIdx;
       continue;
     }
+    if (markerOnly) continue;
     const cls = classifyQuestion(body, { mode: "journal", customRules });
     if (cls) {
       const sub = collectAnswer(i, w, { stopOnMarkers: true });
       if (!sub.hasPriv) push(`jq
 ${relPath}
-${cls.text}`, line, i + 1, fileDate, {
+${cls.text}`, line, i + 1, curDate, {
         tier: cls.tier,
         baseScore: cls.baseScore,
         score: cls.score,
@@ -1079,11 +1022,11 @@ ${cls.text}`, line, i + 1, fileDate, {
   }
   return out;
 }
-function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "" } = {}) {
+function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "", privateRe = null } = {}) {
   const fmM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(raw || ""));
   if (!fmM) return null;
   const fm = fmM[1], body = fmM[2].trim();
-  if (!body || /^\s*private\s*:\s*true\b/m.test(fm)) return null;
+  if (!body || /^\s*private\s*:\s*true\b/m.test(fm) || privateRe && privateRe.test(raw)) return null;
   const status = /^\s*status\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
   if (status === "rejected" || status === "superseded") return null;
   const verdict = /^\s*verdict\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
@@ -1094,8 +1037,10 @@ function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "
   const proj = /^\s*project\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || "";
   const id = /^\s*id\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || deltaKey(`dream
 ${relPath}`);
-  const firstLine = body.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#")) || body;
+  const bodyLines = body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const firstLine = (bodyLines[0] || body).replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
   if (!isRefuted && DREAM_AI_CODE_RE.test(firstLine)) return null;
+  const restAns = bodyLines.slice(1).map((l) => l.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim()).filter(Boolean).join("\n");
   const baseScore = isRefuted ? 100 : 35;
   return {
     key: id,
@@ -1111,7 +1056,7 @@ ${relPath}`);
     date: d || endDate,
     query: pickQueryHint(firstLine, false, firstLine, firstLine),
     text: redactText(firstLine, 600),
-    answer: "",
+    answer: redactText(restAns, 400),
     prevAsk: "",
     suggestedType: isRefuted ? "#ct/correction" : "#ct/check"
   };
@@ -1132,8 +1077,8 @@ function parsePendingKeys(raw) {
   }
   return out;
 }
-function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new Set(), pendingKeys = /* @__PURE__ */ new Set(), promotedKeys = /* @__PURE__ */ new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
-  let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0;
+function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new Set(), pendingKeys = /* @__PURE__ */ new Set(), promotedKeys = /* @__PURE__ */ new Set(), alphaProfile = null, existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
+  let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0, skippedRetired = 0;
   const filtered = [];
   for (const it of rawItems || []) {
     if (!it?.key) continue;
@@ -1147,6 +1092,10 @@ function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new
     }
     if (pendingKeys.has(it.key)) {
       skippedPending++;
+      continue;
+    }
+    if (alphaProfile?.obsoleteKeys?.has(it.key)) {
+      skippedRetired++;
       continue;
     }
     filtered.push({ ...it, _tok: tokenize(it.text), _dates: new Set(it.date ? [it.date] : []) });
@@ -1181,6 +1130,18 @@ function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new
     }
     if (dup.tier !== "P0" && it.tier === "P0") dup.tier = "P0";
   }
+  if (alphaProfile) {
+    for (const c of deduped) {
+      const sig = scoreAlphaSignal(c, alphaProfile);
+      if (sig.bonus > 0) {
+        if (!c.reasons.includes("alpha")) c.reasons.push("alpha");
+        c.alphaHits = sig.helpedHits;
+        c.score = Math.min(145, c.score + sig.bonus);
+      } else if (sig.bonus < 0) {
+        c.score = Math.max(5, c.score + sig.bonus);
+      }
+    }
+  }
   deduped.sort(cmp);
   const p2 = deduped.filter((c) => c.tier === "P2"), primary = deduped.filter((c) => c.tier !== "P2");
   const dreamSlots = Math.min(dreamQuota, p2.length, maxCandidates);
@@ -1190,8 +1151,343 @@ function rankAndDedupeCandidates(rawItems, { dismissedKeys = /* @__PURE__ */ new
     const hit = indexed.length ? findExistingCardMatch(c, _tok, indexed) : null;
     return { ...c, hasCard: !!hit, existingCardRef: hit ? hit.ref : "", existingCardText: hit ? hit.card.text : "", existingCardMatch: hit ? hit.matchKind : "" };
   });
-  return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending } };
+  return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending, skippedRetired } };
 }
+
+// src/vault-edit.js
+function locateBlockLine(L, hintLine, expectedText) {
+  const n = expectedText.split("\n").length;
+  if (hintLine >= 0 && hintLine + n <= L.length && L.slice(hintLine, hintLine + n).join("\n") === expectedText) {
+    return hintLine;
+  }
+  let found = -1;
+  for (let i = 0; i + n <= L.length; i++) {
+    if (L.slice(i, i + n).join("\n") === expectedText) {
+      if (found >= 0) return -1;
+      found = i;
+    }
+  }
+  return found;
+}
+function removeExactBlockText(data, line, expectedText) {
+  const L = data.split("\n"), n = expectedText.split("\n").length;
+  const at = locateBlockLine(L, line, expectedText);
+  if (at < 0) return null;
+  let delCount = n;
+  if (at + n < L.length && L[at + n].trim() === "") delCount++;
+  else if (at > 0 && L[at - 1].trim() === "" && at + n === L.length) {
+    L.splice(at - 1, n + 1);
+    return L.join("\n");
+  }
+  L.splice(at, delCount);
+  return L.join("\n");
+}
+async function swapExactBlock(vault, file, line, fromText, toText) {
+  let before = "", after = "", ok = false;
+  await vault.process(file, (data) => {
+    before = data;
+    const L = data.split("\n"), n = fromText.split("\n").length;
+    const at = locateBlockLine(L, line, fromText);
+    if (at < 0) return data;
+    L.splice(at, n, ...toText.split("\n"));
+    ok = true;
+    after = L.join("\n");
+    return after;
+  });
+  return { ok, before, after };
+}
+async function removeExactBlock(vault, file, line, expectedText) {
+  let before = "", after = "", ok = false;
+  await vault.process(file, (data) => {
+    before = data;
+    const next = removeExactBlockText(data, line, expectedText);
+    if (next == null) return data;
+    ok = true;
+    after = next;
+    return next;
+  });
+  return { ok, before, after };
+}
+async function restoreExact(vault, file, expectedCurrent, original) {
+  let ok = false;
+  await vault.process(file, (data) => {
+    if (data !== expectedCurrent) return data;
+    ok = true;
+    return original;
+  });
+  return ok;
+}
+async function ensureFolder(vault, folder) {
+  const clean = trimSlashes(folder);
+  if (!clean || vault.getAbstractFileByPath(clean)) return;
+  try {
+    await vault.createFolder(clean);
+  } catch {
+  }
+}
+async function appendLine(vault, filePath, headerIfCreate, line, emptyOnUndo = "") {
+  let f = vault.getAbstractFileByPath(filePath), created = false, before = "", after = "";
+  if (!f) {
+    const dir = filePath.split("/").slice(0, -1).join("/");
+    if (dir) await ensureFolder(vault, dir);
+    after = (headerIfCreate || "") + line + "\n";
+    f = await vault.create(filePath, after);
+    created = true;
+  } else {
+    await vault.process(f, (data) => {
+      before = data;
+      const trimmed = data.replace(/\n+$/, "");
+      after = (trimmed ? trimmed + "\n" : "") + line + "\n";
+      return after;
+    });
+  }
+  return {
+    file: f,
+    created,
+    before,
+    after,
+    undo: async () => {
+      if (!created) return restoreExact(vault, f, after, before);
+      if (!vault.getAbstractFileByPath(filePath)) return false;
+      if (emptyOnUndo === "" && typeof vault.trash === "function") {
+        try {
+          const cur = await vault.cachedRead(f);
+          if (cur !== after) return false;
+          await vault.trash(f, true);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return restoreExact(vault, f, after, emptyOnUndo);
+    }
+  };
+}
+
+// src/alpha-log.js
+var helpedCache = /* @__PURE__ */ new WeakMap();
+var HELPED_TTL_MS = 30 * 1e3;
+function invalidateAlphaCache(vault) {
+  if (vault) helpedCache.delete(vault);
+}
+function alphaKeyOf(item) {
+  const k = parseCwMeta(item?.text || "").key;
+  if (k && /^[A-Za-z0-9_-]+$/.test(k)) return k;
+  return deltaKey(`${item?.file?.path || ""}
+${stripCognitiveMarks(item?.text || "").slice(0, 160)}`);
+}
+function entryLine(item, day, tag = "") {
+  const key = alphaKeyOf(item);
+  const clean = stripCognitiveMarks(item?.text || "");
+  const linkM = clean.match(/\[\[([^\]|#\n]+)/);
+  const topic = linkM ? linkM[1].trim() : "";
+  const src = item?.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
+  return {
+    key,
+    line: `- ${day} \`${key}\`` + (tag ? ` [${tag}]` : "") + (topic ? ` [[${topic}]]` : "") + (src ? ` · ${src}` : "")
+  };
+}
+async function readHelpedEntries(plugin) {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || "");
+  const vault = plugin.app?.vault;
+  if (!inboxDir || !vault) return [];
+  const logPath = `${inboxDir}/_helped.md`;
+  const cached = helpedCache.get(vault);
+  if (cached && cached.logPath === logPath && Date.now() - cached.at < HELPED_TTL_MS) return cached.entries;
+  const f = vault.getAbstractFileByPath(logPath);
+  const raw = f ? await vault.cachedRead(f) : "";
+  const entries = raw ? parseDeltaLogEntries(raw) : [];
+  helpedCache.set(vault, { at: Date.now(), logPath, entries });
+  return entries;
+}
+async function readHelpedCount(plugin, item) {
+  if (!item || !trimSlashes(plugin.settings?.inboxFolder || "")) return 0;
+  const entries = await readHelpedEntries(plugin);
+  if (!entries.length) return 0;
+  const k = alphaKeyOf(item);
+  const src = item.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
+  let count = 0;
+  for (const e of entries) if (e.key === k || src && e.src === src) count++;
+  return count;
+}
+async function logHelpedCard(plugin, item, todayIso = "") {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault || !item) return { ok: false, reason: "noTarget" };
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const { key, line } = entryLine(item, day);
+  plugin._internalWriteAt = Date.now();
+  const res = await appendLine(vault, `${inboxDir}/_helped.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
+  invalidateAlphaCache(vault);
+  plugin._deltaPulse = null;
+  const count = await readHelpedCount(plugin, item);
+  return {
+    ok: true,
+    key,
+    count,
+    undo: async () => {
+      plugin._internalWriteAt = Date.now();
+      const ok = await res.undo();
+      if (ok) {
+        invalidateAlphaCache(vault);
+        plugin._deltaPulse = null;
+      }
+      return ok;
+    }
+  };
+}
+async function logRetiredCard(plugin, item, { tag = "obsolete", todayIso = "" } = {}) {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault || !item) return { ok: true, key: "", undo: async () => true };
+  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const { key, line } = entryLine(item, day, tag);
+  plugin._internalWriteAt = Date.now();
+  const res = await appendLine(vault, `${inboxDir}/_retired.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
+  plugin._deltaPulse = null;
+  return {
+    ok: true,
+    key,
+    undo: async () => {
+      plugin._internalWriteAt = Date.now();
+      const ok = await res.undo();
+      if (ok) plugin._deltaPulse = null;
+      return ok;
+    }
+  };
+}
+async function readWeeklyPromotedCount(plugin, todayIso = "") {
+  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
+  if (!inboxDir || !vault) return 0;
+  const f = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
+  if (!f) return 0;
+  const end = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const start = shiftIsoDay(end, -6);
+  return countRecentEntries(await vault.cachedRead(f), start, end);
+}
+async function readAlphaSummary(plugin, todayIso = "") {
+  const [weeklyPromoted, entries] = await Promise.all([
+    readWeeklyPromotedCount(plugin, todayIso),
+    readHelpedEntries(plugin)
+  ]);
+  return { weeklyPromoted, totalHelped: entries.length };
+}
+
+// src/constants.js
+var VIEW = "card-walk";
+var SB_ID = "second-brain-local";
+var WALK_RANGES = [
+  ["7d", "r7", 7],
+  ["30d", "r30", 30],
+  ["all", "rAll", 0]
+];
+var RELAY_KEYS = {
+  hb: "cw:hb",
+  snap: "cw:snap",
+  snapv: "cw:snapv",
+  ans: "cw:ans",
+  goal: "cw:goal"
+};
+var ANKI_LIVE = "-is:suspended -is:buried";
+var CARD_MAX_MS = 60 * 1e3;
+var PHONE_ACTIVE_MS = 3 * 60 * 1e3;
+var ONLINE_MS = 150 * 1e3;
+var POOL_TTL_MS = 10 * 60 * 1e3;
+var DUE_TTL_MS = 2 * 60 * 1e3;
+var PACING_TTL_MS = 10 * 60 * 1e3;
+var FSRS_SAVE_DEBOUNCE_MS = 1500;
+var FSRS_REVLOG_CAP = 5e4;
+var FSRS_STATE_FILE = "fsrs-state.json";
+var FSRS_REVLOG_FILE = "fsrs-revlog.csv";
+var INBOX_STALE_DAYS = 14;
+var INBOX_BADGE_CAP = 10;
+var REVIEW_DAYS_TTL_MS = 5 * 60 * 1e3;
+var SESSION_IDLE_MS = 3 * 60 * 1e3;
+var SESSION_MERGE_MS = 10 * 60 * 1e3;
+var SYNC_DEBOUNCE_MS = 3 * 60 * 1e3;
+var CLAIM_STALE_MS = 5 * 60 * 1e3;
+var ANSWER_TTL_MS = 7 * 864e5;
+var MINE_TTL_MS = 3 * 864e5;
+var RECENT_HALF_LIFE_MS = 90 * 864e5;
+var SNAP_SOON_MS = 2e3;
+var ANKI_TIMEOUT_MS = 4e3;
+var ANKI_PROBE_TIMEOUT_MS = 1200;
+var ANKI_SYNC_TIMEOUT_MS = 120 * 1e3;
+var RELAY_TIMEOUT_MS = 12e3;
+var TUTOR_TIMEOUT_MS = 45e3;
+var GOAL_FX_SUPPRESS_MS = 1500;
+var VETERAN_MIN_DAYS = 90;
+var BURN_MIN_DAYS = 180;
+var DAY_PLAY_DAYS = 7;
+var LEECH_IDS_CAP = 100;
+var REST_PASS_EVERY = 5;
+var REST_PASS_MAX = 2;
+var MATURE_SCENARIO_MIN_DAYS = 14;
+var MERGE_BASKET_MAX = 5;
+var GLIDE_MS = 260;
+var GLIDE_EASE = "cubic-bezier(.2,.8,.2,1)";
+var LIVE_SEL = ".cw-walk:not(.is-leaving):not(.is-exiting)";
+var DEFAULTS = {
+  journalFolder: "",
+  excludeFolders: "",
+  privateLinks: "",
+  reviewCount: 5,
+  reviewGoal: 20,
+  recentBoost: 1,
+  dueBoost: 1,
+  subjectBoost: {},
+  boostLinks: "",
+  linkBoost: 3,
+  subjects: "",
+  langPattern: "",
+  langExcept: "",
+  langGuess: false,
+  knowledgeFolders: "",
+  ankiReview: true,
+  ankiUrl: "http://127.0.0.1:8765",
+  durationCheck: false,
+  ankiAutoSync: false,
+  reviewLog: false,
+  reviewLogTemplate: "",
+  fxSound: true,
+  fxAnim: true,
+  fxVolume: 40,
+  autoOpen: false,
+  relayUrl: "",
+  relayToken: "",
+  cardTypes: "",
+  typeBoost: {},
+  inboxFolder: "",
+  inboxPromoteTarget: "",
+  inboxInsertBefore: "",
+  inboxWeeklyBudget: 7,
+  deltaCustomTriggers: "",
+  deltaCustomIgnore: "",
+  leechThreshold: 4,
+  pausedSubjects: [],
+  schedulerMode: "local",
+  ankiPrompt: "",
+  fsrsRetention: 0.9,
+  fsrsMaxInterval: 36500,
+  fsrsLearnSteps: "1m, 10m",
+  fsrsRelearnSteps: "10m",
+  fsrsWeights: "",
+  fsrsSubjectWeights: "",
+  fsrsEasyDays: "",
+  fsrsBurySiblings: false,
+  fsrsFuzz: true,
+  gamifyEnabled: true,
+  fxPack: "marimba",
+  simpleRating: false,
+  gamifyRestPass: true,
+  swipeGesture: "off",
+  gamepadEnabled: false,
+  interludeFolder: "",
+  interludeEvery: 10,
+  tutorEngine: "auto",
+  tutorProvider: "openai",
+  tutorBaseUrl: "",
+  tutorModel: "",
+  tutorApiKey: ""
+};
 
 // src/i18n.js
 var STR = {
@@ -1206,7 +1502,7 @@ var STR = {
     backTip: "往回看答过的卡，可以一直往回（在最上面一张按 ↑ 也行）",
     noPrev: "没有更早答过的卡了",
     prevTag: " · ↶ 倒数第 {n} 张",
-    crumbTip: "点一下展开到这一层，⌘ 点打开原文",
+    crumbTip: "点一下或按 C 展开到这一层，⌘ 点打开原文",
     fold: "收起",
     ctxStale: "原文改过了，展开不了：点 ↻ 重新抽",
     pauseTip: "暂停计时：这一轮先记进日记，回来另起一行",
@@ -1740,7 +2036,23 @@ var STR = {
     mergeRetireCards: "合并后退掉所选旧卡（记为已合并）",
     mergeDoneMsg: "已合并并生成 1 张原则卡 ",
     mergeBasketLabel: "来自刷卡篮子 {n} 张",
-    mergeClearBasket: "清空篮子"
+    mergeClearBasket: "清空篮子",
+    reasonAlpha: "★ 高效用域",
+    harvestQuickInbox: "⚡ 入候诊",
+    starShortTip: "现实用上了 ★ (S)",
+    starFloat: "★ 现实命中！",
+    recapHelped: "现实命中 ★ {n}",
+    easyFloat: "轻松 ✦",
+    halfwayFloat: "半程达成 ✦",
+    lastOneFloat: "最后 1 张！",
+    promoteFloat: "收进 ✓",
+    draftFloat: "入候诊 ✓",
+    inboxKeysHint: "↑↓ 选卡 · ␣/⏎ 确认 · P 直进 · X 放过 · D 延后 · E 编辑 · Z 撤销",
+    tutorKeysHint: "↑↓ 选 · ␣/⏎ 追问 · X 完成 · Z 撤销",
+    alphaHitChip: "★ 累计命中 {n}",
+    tutorPromoteDone: "收进并完成",
+    finishDeltaPulse: "✦ 顺手收割今日 {n} 条新提问 →",
+    finishInboxBridge: "前往候诊室分诊 ({n}) →"
   },
   en: {
     viewTitle: "Card Walk",
@@ -1753,7 +2065,7 @@ var STR = {
     backTip: "Look back at answered cards, one by one (or ↑ on the top card)",
     noPrev: "No earlier answered cards",
     prevTag: " · ↶ {n} back",
-    crumbTip: "Click to expand to this level, ⌘-click to open the note",
+    crumbTip: "Click or press C to expand to this level, ⌘-click to open the note",
     fold: "Collapse",
     ctxStale: "The note has changed and can't be expanded: press ↻ to draw again",
     pauseTip: "Pause the timer: log this session now, start a new one when you're back",
@@ -2287,7 +2599,23 @@ var STR = {
     mergeRetireCards: "Uncard selected walk cards as merged",
     mergeDoneMsg: "Consolidated into 1 principle card ",
     mergeBasketLabel: "{n} walk card(s) in basket",
-    mergeClearBasket: "Clear basket"
+    mergeClearBasket: "Clear basket",
+    reasonAlpha: "★ High-Alpha",
+    harvestQuickInbox: "⚡ Quick Inbox",
+    starShortTip: "Helped in real work ★ (S)",
+    starFloat: "★ Real-world hit!",
+    recapHelped: "Real-world ★ {n}",
+    easyFloat: "Breezy ✦",
+    halfwayFloat: "Halfway there ✦",
+    lastOneFloat: "Last card!",
+    promoteFloat: "Promoted ✓",
+    draftFloat: "Queued ✓",
+    inboxKeysHint: "↑↓ select · ␣/⏎ act · P promote · X dismiss · D defer · E edit · Z undo",
+    tutorKeysHint: "↑↓ select · ␣/⏎ chat · X done · Z undo",
+    alphaHitChip: "★ {n} hits",
+    tutorPromoteDone: "Promote & done",
+    finishDeltaPulse: "✦ Harvest {n} new question(s) from today →",
+    finishInboxBridge: "Triage {n} Inbox draft(s) →"
   }
 };
 var getLang = () => "en";
@@ -2900,102 +3228,6 @@ var SubjectIndex = class {
 
 // src/pool.js
 var import_obsidian2 = require("obsidian");
-
-// src/vault-edit.js
-function removeExactBlockText(data, line, expectedText) {
-  const L = data.split("\n"), n = expectedText.split("\n").length;
-  if (L.slice(line, line + n).join("\n") !== expectedText) return null;
-  let delCount = n;
-  if (line + n < L.length && L[line + n].trim() === "") delCount++;
-  else if (line > 0 && L[line - 1].trim() === "" && line + n === L.length) {
-    L.splice(line - 1, n + 1);
-    return L.join("\n");
-  }
-  L.splice(line, delCount);
-  return L.join("\n");
-}
-async function swapExactBlock(vault, file, line, fromText, toText) {
-  let before = "", after = "", ok = false;
-  await vault.process(file, (data) => {
-    before = data;
-    const L = data.split("\n"), n = fromText.split("\n").length;
-    if (L.slice(line, line + n).join("\n") !== fromText) return data;
-    L.splice(line, n, ...toText.split("\n"));
-    ok = true;
-    after = L.join("\n");
-    return after;
-  });
-  return { ok, before, after };
-}
-async function removeExactBlock(vault, file, line, expectedText) {
-  let before = "", after = "", ok = false;
-  await vault.process(file, (data) => {
-    before = data;
-    const next = removeExactBlockText(data, line, expectedText);
-    if (next == null) return data;
-    ok = true;
-    after = next;
-    return next;
-  });
-  return { ok, before, after };
-}
-async function restoreExact(vault, file, expectedCurrent, original) {
-  let ok = false;
-  await vault.process(file, (data) => {
-    if (data !== expectedCurrent) return data;
-    ok = true;
-    return original;
-  });
-  return ok;
-}
-async function ensureFolder(vault, folder) {
-  const clean = trimSlashes(folder);
-  if (!clean || vault.getAbstractFileByPath(clean)) return;
-  try {
-    await vault.createFolder(clean);
-  } catch {
-  }
-}
-async function appendLine(vault, filePath, headerIfCreate, line, emptyOnUndo = "") {
-  let f = vault.getAbstractFileByPath(filePath), created = false, before = "", after = "";
-  if (!f) {
-    const dir = filePath.split("/").slice(0, -1).join("/");
-    if (dir) await ensureFolder(vault, dir);
-    after = (headerIfCreate || "") + line + "\n";
-    f = await vault.create(filePath, after);
-    created = true;
-  } else {
-    await vault.process(f, (data) => {
-      before = data;
-      const trimmed = data.replace(/\n+$/, "");
-      after = (trimmed ? trimmed + "\n" : "") + line + "\n";
-      return after;
-    });
-  }
-  return {
-    file: f,
-    created,
-    before,
-    after,
-    undo: async () => {
-      if (!created) return restoreExact(vault, f, after, before);
-      if (!vault.getAbstractFileByPath(filePath)) return false;
-      if (emptyOnUndo === "" && typeof vault.trash === "function") {
-        try {
-          const cur = await vault.cachedRead(f);
-          if (cur !== after) return false;
-          await vault.trash(f, true);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-      return restoreExact(vault, f, after, emptyOnUndo);
-    }
-  };
-}
-
-// src/pool.js
 var nowMs = () => typeof performance !== "undefined" ? performance.now() : Date.now();
 var allCards = (pool) => [...pool?.card || [], ...pool?.cloze || []];
 var CardPool = class {
@@ -3446,10 +3678,8 @@ function stageOf(ivlDays, queue = 2) {
 }
 function crossedStage(prevIvl, nextIvl, ease, prevQueue = 2) {
   if (ease < 3 || prevIvl == null || nextIvl == null) return null;
-  const from = stageOf(prevIvl, prevQueue);
-  const to = stageOf(nextIvl, 2);
-  if (to.id <= from.id) return null;
-  return { from, to, major: to.id >= 2 };
+  const from = stageOf(prevIvl, prevQueue), to = stageOf(nextIvl, 2);
+  return to.id > from.id ? { from, to, major: to.id >= 2 } : null;
 }
 var flowTier = (count) => count >= 13 ? 3 : count >= 7 ? 2 : count >= 3 ? 1 : 0;
 function advanceFlow(state, nowMs2, { paused = false, idleMs = 18e4 } = {}) {
@@ -3462,6 +3692,12 @@ function advanceFlow(state, nowMs2, { paused = false, idleMs = 18e4 } = {}) {
 }
 var PENTATONIC = [0, 2, 4, 7, 9, 12];
 var flowPitchStep = (count) => PENTATONIC[Math.min(PENTATONIC.length - 1, Math.floor(Math.max(0, (Number(count) || 1) - 1) / 2))];
+function goalMilestone(done, goal) {
+  const d = Math.max(0, Number(done) || 0), g = Math.max(1, Number(goal) || 1);
+  if (g >= 4 && d === g - 1) return "lastOne";
+  if (g >= 6 && d === Math.ceil(g / 2) && d < g - 1) return "halfway";
+  return "";
+}
 function pickAnswerFx({ goalRecent, stageHit, rescued, ghostCleared = false, tieredUp = false, ease }) {
   const kind = stageHit?.major ? "milestone" : rescued || ghostCleared ? "rescue" : tieredUp ? "flowUp" : ease === 4 ? "easy" : ease === 3 ? "up" : ease === 2 ? "hard" : "down";
   return { sound: goalRecent ? "none" : kind, kind };
@@ -3489,8 +3725,7 @@ function cardFrameClasses({ again, typeTag, interval, lapses, lateTier, leechThr
 }
 var canBurnCard = ({ revealed, answered, canSuspendCard, cardId, interval, minDays = 180 }) => !!(revealed && !answered && canSuspendCard && cardId && Number(interval) >= minDays);
 function planWrapUp(visibleCards, queuedItems, maxNormal = 2) {
-  const vis = Array.isArray(visibleCards) ? visibleCards : [];
-  const queue = Array.isArray(queuedItems) ? queuedItems : [];
+  const vis = Array.isArray(visibleCards) ? visibleCards : [], queue = Array.isArray(queuedItems) ? queuedItems : [];
   const keepVis = /* @__PURE__ */ new Set();
   let keptNormal = 0;
   for (const c of vis) {
@@ -3500,17 +3735,13 @@ function planWrapUp(visibleCards, queuedItems, maxNormal = 2) {
     }
   }
   let budget = Math.max(0, maxNormal - keptNormal);
-  for (const c of vis) {
-    if (!keepVis.has(c.id) && c.priority && budget > 0) {
-      keepVis.add(c.id);
-      budget--;
-    }
+  for (const c of vis) if (!keepVis.has(c.id) && c.priority && budget > 0) {
+    keepVis.add(c.id);
+    budget--;
   }
-  for (const c of vis) {
-    if (!keepVis.has(c.id) && budget > 0) {
-      keepVis.add(c.id);
-      budget--;
-    }
+  for (const c of vis) if (!keepVis.has(c.id) && budget > 0) {
+    keepVis.add(c.id);
+    budget--;
   }
   const dropVisibleIds = new Set(vis.filter((c) => !keepVis.has(c.id)).map((c) => c.id));
   const keepQueueIds = /* @__PURE__ */ new Set();
@@ -3523,14 +3754,12 @@ function planWrapUp(visibleCards, queuedItems, maxNormal = 2) {
   }
   return { dropVisibleIds, keepQueueIds, remainingCount: keepVis.size + keepQueueIds.size };
 }
-var createSessionRecap = () => ({ answered: 0, ms: 0, rescued: 0, milestones: 0, burned: 0, leeches: 0, subjects: {}, oldest: null });
+var createSessionRecap = () => ({ answered: 0, ms: 0, rescued: 0, milestones: 0, burned: 0, helped: 0, leeches: 0, subjects: {}, oldest: null });
 function isOlderReunion(cand, cur) {
   if (!cur) return true;
-  const cIvl = cand.prevIvl != null ? Number(cand.prevIvl) : -1;
-  const oIvl = cur.prevIvl != null ? Number(cur.prevIvl) : -1;
+  const cIvl = cand.prevIvl != null ? Number(cand.prevIvl) : -1, oIvl = cur.prevIvl != null ? Number(cur.prevIvl) : -1;
   if (cIvl !== oIvl) return cIvl > oIvl;
-  const cLate = Number(cand.lateTier) || 0;
-  const oLate = Number(cur.lateTier) || 0;
+  const cLate = Number(cand.lateTier) || 0, oLate = Number(cur.lateTier) || 0;
   if (cLate !== oLate) return cLate > oLate;
   if (cand.at > 0 && cur.at > 0 && cand.at !== cur.at) return cand.at < cur.at;
   return cand.at > 0 && !cur.at;
@@ -3548,35 +3777,30 @@ function recordSessionAnswer(recap, { ms = 0, rescued = false, majorMilestone = 
   }
 }
 function recordSessionBurn(recap, delta = 1) {
-  if (!recap) return;
-  recap.burned = Math.max(0, (recap.burned || 0) + delta);
+  if (recap) recap.burned = Math.max(0, (recap.burned || 0) + delta);
+}
+function recordSessionHelped(recap, delta = 1) {
+  if (recap) recap.helped = Math.max(0, (recap.helped || 0) + delta);
 }
 function recordSessionLeech(recap, delta = 1) {
-  if (!recap) return;
-  recap.leeches = Math.max(0, (recap.leeches || 0) + delta);
+  if (recap) recap.leeches = Math.max(0, (recap.leeches || 0) + delta);
 }
 function formatRecapCopy({ header, stats, highlights = [], oldest = "" }) {
   return [header, stats, highlights.filter(Boolean).join(" · "), oldest].filter(Boolean).join("\n");
 }
 function computeStreak(dayCounts, goal, todayBiz, { restPass = true, windowDays = 60, passEvery = 5, maxPasses = 2 } = {}) {
   const g = Math.max(1, Number(goal) || 1);
-  if (!shiftIsoDay(todayBiz, 0)) {
-    return { streak: 0, passes: 0, restDays: /* @__PURE__ */ new Set(), nextPassIn: restPass ? passEvery : 0 };
-  }
+  if (!shiftIsoDay(todayBiz, 0)) return { streak: 0, passes: 0, restDays: /* @__PURE__ */ new Set(), nextPassIn: restPass ? passEvery : 0 };
   const getCount = typeof dayCounts === "function" ? dayCounts : (d) => Number(dayCounts?.[d]) || 0;
   const restDays = /* @__PURE__ */ new Set();
   let streak = 0, passes = 0, metSincePass = 0;
   for (let i = windowDays - 1; i >= 0; i--) {
-    const d = shiftIsoDay(todayBiz, -i);
-    const count = Math.max(0, Number(getCount(d)) || 0);
+    const d = shiftIsoDay(todayBiz, -i), count = Math.max(0, Number(getCount(d)) || 0);
     if (count >= g) {
       streak++;
-      if (restPass && passes < maxPasses) {
-        metSincePass++;
-        if (metSincePass >= passEvery) {
-          passes++;
-          metSincePass = 0;
-        }
+      if (restPass && passes < maxPasses && ++metSincePass >= passEvery) {
+        passes++;
+        metSincePass = 0;
       }
     } else if (count > 0) {
       streak++;
@@ -3592,18 +3816,14 @@ function computeStreak(dayCounts, goal, todayBiz, { restPass = true, windowDays 
       }
     }
   }
-  return {
-    streak,
-    passes,
-    restDays,
-    nextPassIn: restPass && passes < maxPasses ? passEvery - metSincePass : 0
-  };
+  return { streak, passes, restDays, nextPassIn: restPass && passes < maxPasses ? passEvery - metSincePass : 0 };
 }
 var emptyDayPlay = () => ({
   rescued: 0,
   milestones: 0,
   burned: 0,
   pruned: 0,
+  helped: 0,
   leechIds: [],
   ctxExpanded: 0,
   inboxActed: 0,
@@ -3618,10 +3838,9 @@ function ensureDayPlay(map, todayBiz, keepDays = 7) {
   if (cutoff) {
     for (const k of Object.keys(map)) if (k < cutoff) delete map[k];
   }
-  const cur = map[todayBiz];
-  const base = emptyDayPlay();
+  const cur = map[todayBiz], base = emptyDayPlay();
   if (!cur || typeof cur !== "object") return map[todayBiz] = base;
-  for (const f of ["rescued", "milestones", "burned", "pruned", "ctxExpanded", "inboxActed", "tutorActed", "focusAnswered", "reunionHit"]) {
+  for (const f of ["rescued", "milestones", "burned", "pruned", "helped", "ctxExpanded", "inboxActed", "tutorActed", "focusAnswered", "reunionHit"]) {
     base[f] = Math.max(0, Number(cur[f]) || 0);
   }
   base.leechIds = Array.isArray(cur.leechIds) ? cur.leechIds.map(String).filter(Boolean) : [];
@@ -3666,15 +3885,15 @@ function recordDayLeech(entry, id, cap = 100) {
 }
 function dayPlayToRecap(entry) {
   if (!entry) return null;
-  const leeches = entry.leechIds?.length || 0;
-  const hasSubj = Object.keys(entry.subjects || {}).length > 0;
-  if (!entry.rescued && !entry.milestones && !entry.burned && !leeches && !hasSubj && !entry.oldest) return null;
+  const leeches = entry.leechIds?.length || 0, hasSubj = Object.keys(entry.subjects || {}).length > 0;
+  if (!entry.rescued && !entry.milestones && !entry.burned && !entry.helped && !leeches && !hasSubj && !entry.oldest) return null;
   return {
     answered: 0,
     ms: 0,
     rescued: entry.rescued || 0,
     milestones: entry.milestones || 0,
     burned: entry.burned || 0,
+    helped: entry.helped || 0,
     leeches,
     subjects: { ...entry.subjects },
     oldest: entry.oldest || null
@@ -3682,32 +3901,24 @@ function dayPlayToRecap(entry) {
 }
 function dailyQuests(todayBiz, dayPlay, caps = {}) {
   const dp = dayPlay || emptyDayPlay();
-  const goal = Math.max(1, Number(caps.goal) || 20);
-  const goalDone = Math.max(0, Number(caps.goalDone) || 0);
+  const goal = Math.max(1, Number(caps.goal) || 20), goalDone = Math.max(0, Number(caps.goalDone) || 0);
   const eligible = [];
-  if (caps.canAnswer !== false) {
-    eligible.push({ id: "rescue", target: 1, progress: dp.rescued || 0 });
-  }
+  if (caps.canAnswer !== false) eligible.push({ id: "rescue", target: 1, progress: dp.rescued || 0 });
   if (caps.hasInboxOrTutor) {
-    eligible.push({ id: "prune", target: 1, progress: (dp.inboxActed || 0) + (dp.tutorActed || 0) + (dp.pruned || 0) + (dp.burned || 0) });
+    eligible.push({ id: "prune", target: 1, progress: (dp.inboxActed || 0) + (dp.tutorActed || 0) + (dp.pruned || 0) + (dp.burned || 0) + (dp.helped || 0) });
   }
-  if (caps.hasReunion !== false) {
-    eligible.push({ id: "reunion", target: 1, progress: dp.reunionHit || 0 });
-  }
+  if (caps.hasReunion !== false) eligible.push({ id: "reunion", target: 1, progress: dp.reunionHit || 0 });
   if (Number(caps.subjectCount) >= 2) {
     eligible.push({ id: "wander", target: 2, progress: Object.values(dp.subjects || {}).filter((n) => n >= 2).length });
   }
   eligible.push({ id: "focus5", target: Math.min(5, goal), progress: dp.focusAnswered || 0 });
-  const rand = rng(`${todayBiz}#quests`);
-  const shuffled = [...eligible];
+  const rand = rng(`${todayBiz}#quests`), shuffled = [...eligible];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
   const picked = shuffled.slice(0, 3);
-  if (picked.length < 3) {
-    picked.push({ id: "warmup", target: Math.min(5, goal), progress: goalDone });
-  }
+  if (picked.length < 3) picked.push({ id: "warmup", target: Math.min(5, goal), progress: goalDone });
   const items = picked.map((q) => {
     const progress = Math.min(q.target, Math.max(0, Number(q.progress) || 0));
     return { id: q.id, target: q.target, progress, done: progress >= q.target };
@@ -3715,8 +3926,7 @@ function dailyQuests(todayBiz, dayPlay, caps = {}) {
   return { items, done: items.filter((q) => q.done).length, total: items.length };
 }
 function sortByWalkStyle(items, style, getMeta) {
-  const list = Array.isArray(items) ? items : [];
-  const norm = normalizeWalkStyle(style);
+  const list = Array.isArray(items) ? items : [], norm = normalizeWalkStyle(style);
   if (norm === "standard" || list.length <= 1) return [...list];
   const wrapped = list.map((it, idx) => ({ it, idx, m: getMeta && getMeta(it) || {} }));
   if (norm === "warmup") {
@@ -3785,6 +3995,24 @@ function parseInterludeQuotes(raw, privateRe = null) {
     }
   }
   return out;
+}
+function mapInboxKey(key) {
+  if (key === "ArrowDown" || key === "j" || key === "J") return { type: "nav", dir: 1 };
+  if (key === "ArrowUp" || key === "k" || key === "K") return { type: "nav", dir: -1 };
+  if (key === "Enter" || key === " ") return { type: "promote" };
+  if (key === "p" || key === "P") return { type: "promoteNow" };
+  if (key === "Backspace" || key === "x" || key === "X") return { type: "dismiss" };
+  if (key === "d" || key === "D") return { type: "defer" };
+  if (key === "t" || key === "T") return { type: "tutor" };
+  if (key === "e" || key === "E") return { type: "edit" };
+  return null;
+}
+function mapTutorKey(key) {
+  if (key === "ArrowDown" || key === "j" || key === "J") return { type: "nav", dir: 1 };
+  if (key === "ArrowUp" || key === "k" || key === "K") return { type: "nav", dir: -1 };
+  if (key === "Enter" || key === " " || key === "t" || key === "T") return { type: "chat" };
+  if (key === "Backspace" || key === "x" || key === "X" || key === "d" || key === "D") return { type: "done" };
+  return null;
 }
 function mapGamepadAction(btnIdx, { revealed = false, simpleRating = false } = {}) {
   if (btnIdx === 12 || btnIdx === 4) return { type: "nav", dir: -1 };
@@ -5401,6 +5629,30 @@ var AudioFX = {
     this.noise(ac, room, 0.014, 0, v * 0.5, 1800, 3200, 1.5, 1e-3);
     this.arp(ac, room, pack, [1.5, 2], cfg.upBase, 0.25 * cfg.durScale, 0.055, v);
   },
+  stamp(vol, pack = "marimba") {
+    if (!vol) return;
+    const ac = this.audio();
+    if (!ac) return;
+    const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.14 * vol;
+    this.noise(ac, room, 0.022, 0, v * 0.55, 850, 2400, 1.4, 15e-4);
+    this.hit(ac, room, pack, cfg.upBase * 0.5, 0.16 * cfg.durScale, 0, v * 0.72, { tick: false });
+    this.arp(ac, room, pack, [1, 1.5, 2], cfg.upBase, 0.24 * cfg.durScale, 0.044, v * 0.88);
+  },
+  star(vol, pack = "marimba") {
+    if (!vol) return;
+    const ac = this.audio();
+    if (!ac) return;
+    const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.145 * vol;
+    this.arp(ac, room, pack, [1, 1.25, 1.5, 2], cfg.upBase, 0.28 * cfg.durScale, 0.042, v * 0.85);
+    this.arp(ac, room, "chime", [2, 2.5, 3], cfg.upBase, 0.34 * cfg.durScale, 0.055, v * 0.65);
+  },
+  halfway(vol, pack = "marimba") {
+    if (!vol) return;
+    const ac = this.audio();
+    if (!ac) return;
+    const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.125 * vol;
+    this.arp(ac, room, pack, [1, 1.25, 1.5], cfg.upBase, 0.24 * cfg.durScale, 0.048, v);
+  },
   goal(vol, pack = "classic") {
     if (!vol) return;
     const ac = this.audio();
@@ -5551,6 +5803,8 @@ var PALETTES = {
   rescue: ["#1dd1a1", "#5cc495", "#ffd166", "#fff2a6"],
   milestone: ["#ffd166", "#f6b93b", "#fff2a6", "#ff9f43", "#78e08f"],
   burn: ["#ffd166", "#f6b93b", "#fff2a6", "#ff9f43", "#78e08f"],
+  star: ["#ffd166", "#fff2a6", "#f6b93b", "#ff9f43", "#5cc495"],
+  stamp: ["#5cc495", "#1dd1a1", "#ffd166", "#78e08f"],
   up: ["#ffd166", "#ff9f43", "#ff6b6b", "#1dd1a1", "#48dbfb"],
   down: ["#8b97a6", "#6b7785", "#9a8074", "#7d6b6b"]
 };
@@ -5717,12 +5971,26 @@ var FX = {
   milestone: (vol, pack = "marimba") => AudioFX.milestone(vol, pack),
   burn: (vol, pack = "marimba") => AudioFX.burn(vol, pack),
   quest: (vol, pack = "marimba") => AudioFX.quest(vol, pack),
+  stamp: (vol, pack = "marimba") => AudioFX.stamp(vol, pack),
+  star: (vol, pack = "marimba") => AudioFX.star(vol, pack),
+  halfway: (vol, pack = "marimba") => AudioFX.halfway(vol, pack),
   goal: (vol, pack = "classic") => AudioFX.goal(vol, pack),
   preview: (vol, pack = "marimba") => AudioFX.preview(vol, pack),
+  _lastFloatAt: 0,
+  _lastFloatY: 0,
+  _floatStack: 0,
   float(rect, text, cls = "") {
     if (reducedMotion() || !rect) return;
+    const now = Date.now();
+    if (now - this._lastFloatAt < 460 && Math.abs(rect.top - this._lastFloatY) < 42) {
+      this._floatStack = (this._floatStack + 1) % 4;
+    } else {
+      this._floatStack = 0;
+    }
+    this._lastFloatAt = now;
+    this._lastFloatY = rect.top;
     const el = (window.activeDocument || document).body.createDiv({ cls: cls ? `cw-float ${cls}` : "cw-float", text });
-    el.setCssStyles({ left: rect.left + rect.width / 2 + "px", top: rect.top + "px" });
+    el.setCssStyles({ left: rect.left + rect.width / 2 + "px", top: rect.top - this._floatStack * 22 + "px" });
     el.animate?.([
       { transform: "translate(-50%, 6px) scale(.58)", opacity: 0 },
       { transform: "translate(-50%, -16px) scale(1.15)", opacity: 1, offset: 0.2 },
@@ -5762,9 +6030,9 @@ var FX = {
     if (reducedMotion() || !rect) return;
     const st = ensureStage(), ox = rect.left + rect.width / 2, oy = rect.top + rect.height / 2;
     const cols = PALETTES[kind] || (gold ? PALETTES.milestone : up ? PALETTES.up : PALETTES.down);
-    const big = gold || kind === "milestone" || kind === "burn" || kind === "rescue";
-    const stars = big || kind === "easy";
-    const N = big ? 34 : kind === "easy" ? 28 : up ? 24 : 14;
+    const big = gold || kind === "milestone" || kind === "burn" || kind === "rescue" || kind === "star";
+    const stars = big || kind === "easy" || kind === "stamp";
+    const N = big ? 34 : kind === "easy" || kind === "stamp" ? 28 : up ? 24 : 14;
     for (let i = 0; i < N; i++) {
       const a = up ? Math.PI * 2 * i / N + Math.random() * 0.38 : Math.PI * (0.14 + Math.random() * 0.72);
       const sp = (big ? 2.4 : kind === "easy" ? 2.2 : up ? 1.8 : 0.7) + Math.random() * (up ? 3.6 : 1.4);
@@ -5805,6 +6073,15 @@ var FX = {
     const x1 = toRect.left + toRect.width / 2, y1 = toRect.top + toRect.height / 2;
     const cx = (x0 + x1) / 2 + (x1 < x0 ? -36 : 36), cy = Math.min(y0, y1) - 28;
     st.comets.push({ x0, y0, cx, cy, x1, y1, t: 0, dur: 310, color, gold, trail: [], onArrive });
+  },
+  pulsePill(el) {
+    if (!el?.isConnected || reducedMotion()) return;
+    el.animate?.([
+      { transform: "scale(1)" },
+      { transform: "scale(1.22)", offset: 0.35 },
+      { transform: "scale(.96)", offset: 0.72 },
+      { transform: "scale(1)" }
+    ], { duration: 300, easing: GLIDE_EASE });
   },
   cardReveal(cardEl, bodyEl, rowEl) {
     if (reducedMotion()) return;
@@ -6006,6 +6283,13 @@ async function callTutorLlm(settings, system, messages) {
 }
 
 // src/harvest.js
+var PULSE_TTL_MS = 5 * 60 * 1e3;
+function invalidateDeltaPulse(plugin) {
+  if (plugin) plugin._deltaPulse = null;
+}
+function markSelfWrite(plugin) {
+  if (plugin) plugin._internalWriteAt = Date.now();
+}
 function getAgentDeckPlugin(plugin) {
   return !plugin?.mobile && plugin?.app?.plugins?.plugins?.["agent-deck"] || null;
 }
@@ -6022,6 +6306,7 @@ async function enableDefaultInbox(plugin, langCode = "en") {
     s.typeBoost = zh ? { "术语": 0.5, "辨析": 1.2, "纠错": 1.8, "验收": 1.5 } : { Term: 0.5, Contrast: 1.2, Correction: 1.8, Check: 1.5 };
   }
   plugin.poolService.cache = null;
+  invalidateDeltaPulse(plugin);
   await plugin.saveSettings?.();
   return trimSlashes(s.inboxFolder);
 }
@@ -6030,6 +6315,24 @@ function dreamFolders(plugin) {
   const cfgDir = trimSlashes(ad?.settings?.dream?.dir || ad?.settings?.dream?.memoryDir || ad?.settings?.memoryDir || "");
   const cands = [cfgDir, "Agent Deck/记忆", "Agent Deck/memories"].filter(Boolean);
   return [...new Set(cands)];
+}
+function doneFolders(plugin) {
+  const ad = getAgentDeckPlugin(plugin);
+  const cfgDone = trimSlashes(ad?.settings?.doneDir || ad?.settings?.archiveDir || "");
+  const doneFileDir = String(ad?.settings?.doneFile || "").includes("/") ? trimSlashes(String(ad.settings.doneFile).split("/").slice(0, -1).join("/")) : "";
+  return [...new Set([cfgDone, doneFileDir, "Agent Deck/done"].filter(Boolean))];
+}
+function classifyDeltaVaultEvent(plugin, filePath) {
+  const fp = String(filePath || "");
+  if (!fp.endsWith(".md")) return "";
+  const inboxDir = trimSlashes(plugin?.settings?.inboxFolder || "");
+  if (inboxDir && fp.startsWith(inboxDir + "/")) return "inbox";
+  if (!inboxDir) return "";
+  if (dreamFolders(plugin).some((d) => fp.startsWith(d + "/"))) return "source";
+  if (doneFolders(plugin).some((d) => fp.startsWith(d + "/"))) return "source";
+  const todayJournal = plugin?.tracker?.journalPath?.(Date.now());
+  if (todayJournal && fp === todayJournal) return "source";
+  return "";
 }
 function parseBtwFeed(raw, { startDate = "", endDate = "" } = {}) {
   const m = /```json\r?\n([\s\S]*?)\r?\n```(?:\s*$)/m.exec(String(raw || ""));
@@ -6070,6 +6373,7 @@ ${cls.text}`),
     seen: 1,
     src,
     date: r.date || endDate,
+    conceptHint: cls.conceptHint,
     query: cls.queryHint,
     text: redactText(cls.text, 600),
     answer: redactText(r.said || "", 400),
@@ -6087,19 +6391,23 @@ async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dreamQuota =
   const ex = plugin.poolService.excludeList();
   const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
   const priv = plugin.poolService.privateRe();
-  const dismissedKeys = /* @__PURE__ */ new Set();
-  const promotedKeys = /* @__PURE__ */ new Set();
-  const pendingKeys = /* @__PURE__ */ new Set();
+  const dismissedKeys = /* @__PURE__ */ new Set(), promotedKeys = /* @__PURE__ */ new Set(), pendingKeys = /* @__PURE__ */ new Set();
+  let alphaProfile = null;
   const files = vault.getMarkdownFiles();
   if (inboxDir) {
-    const dismissedFile = vault.getAbstractFileByPath(`${inboxDir}/_dismissed.md`);
-    if (dismissedFile) {
-      for (const k of parseDismissedKeys(await vault.cachedRead(dismissedFile))) dismissedKeys.add(k);
-    }
-    const promotedFile = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
-    if (promotedFile) {
-      for (const k of parseDismissedKeys(await vault.cachedRead(promotedFile))) promotedKeys.add(k);
-    }
+    const readOpt = async (name) => {
+      const f = vault.getAbstractFileByPath(`${inboxDir}/${name}`);
+      return f ? vault.cachedRead(f) : "";
+    };
+    const [dismissedRaw, promotedRaw, helpedRaw, retiredRaw] = await Promise.all([
+      readOpt("_dismissed.md"),
+      readOpt("_promoted.md"),
+      readOpt("_helped.md"),
+      readOpt("_retired.md")
+    ]);
+    for (const k of parseDismissedKeys(dismissedRaw)) dismissedKeys.add(k);
+    for (const k of parseDismissedKeys(promotedRaw)) promotedKeys.add(k);
+    if (helpedRaw || retiredRaw) alphaProfile = buildAlphaProfile(helpedRaw, retiredRaw);
     for (const f of files) {
       if (!f.path.startsWith(inboxDir + "/") || f.basename.startsWith("_")) continue;
       for (const k of parsePendingKeys(await vault.cachedRead(f))) pendingKeys.add(k);
@@ -6120,26 +6428,30 @@ async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dreamQuota =
       usedAgentDeck = false;
     }
   }
-  const memDirs = dreamFolders(plugin);
+  const memDirs = dreamFolders(plugin), doneDirs = doneFolders(plugin);
   let usedBtwFeed = false;
-  if (!usedAgentDeck) {
-    for (const dir of memDirs) {
-      const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
-      if (!feedFile) continue;
-      const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
-      if (feedRows.length) usedBtwFeed = true;
-      for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
-    }
+  for (const dir of memDirs) {
+    const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
+    if (!feedFile) continue;
+    const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
+    if (feedRows.length) usedBtwFeed = true;
+    for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
   }
   const isDreamFile = (fp) => memDirs.some((d) => fp.startsWith(d + "/"));
+  const isDoneFile = (fp) => doneDirs.some((d) => fp.startsWith(d + "/"));
   for (const f of files) {
     if (inboxDir && f.path.startsWith(inboxDir + "/")) continue;
     if (isDreamFile(f.path)) {
       if (f.basename.startsWith("_") || f.basename === "索引" || f.basename === "log") continue;
       const raw2 = await vault.cachedRead(f);
-      if (priv && priv.test(raw2)) continue;
-      const cand = parseDreamMemoryCandidate(f.path, raw2, { memoryStart, endDate });
+      const cand = parseDreamMemoryCandidate(f.path, raw2, { memoryStart, endDate, privateRe: priv });
       if (cand) rawItems.push(cand);
+      continue;
+    }
+    if (isDoneFile(f.path)) {
+      if (f.basename.startsWith("_")) continue;
+      const raw2 = await vault.cachedRead(f);
+      rawItems.push(...extractJournalCandidates(f.path, raw2, endDate, { startDate, endDate, markerOnly: true, privateRe: priv, customRules }));
       continue;
     }
     if (isEx(f.path)) continue;
@@ -6151,17 +6463,40 @@ async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dreamQuota =
     rawItems.push(...extractJournalCandidates(f.path, raw, fIso, { startDate, endDate, includeAiRounds: !usedAgentDeck, privateRe: priv, customRules }));
   }
   const existingCards = allCards(await plugin.poolService.walk());
-  const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, existingCards, maxCandidates, dreamQuota });
+  const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, alphaProfile, existingCards, maxCandidates, dreamQuota });
   const btwCount = ranked.candidates.filter((c) => c.isBtw).length;
+  const alphaCount = ranked.candidates.filter((c) => c.alphaHits > 0).length;
   return {
     startDate,
     endDate,
     days,
     usedAgentDeck,
     usedBtwFeed,
-    stats: { ...ranked.stats, btwCount },
+    stats: { ...ranked.stats, btwCount, alphaCount },
     candidates: ranked.candidates
   };
+}
+async function peekDeltaPulse(plugin, { force = false } = {}) {
+  const inboxDir = trimSlashes(plugin?.settings?.inboxFolder || "");
+  if (!inboxDir) return null;
+  const today = plugin.tracker.businessDay();
+  const cur = plugin._deltaPulse;
+  if (!force && cur && cur.day === today && Date.now() - cur.at < PULSE_TTL_MS) return cur;
+  if (plugin._deltaPulsePromise) return plugin._deltaPulsePromise;
+  plugin._deltaPulsePromise = (async () => {
+    try {
+      const res = await harvestDelta(plugin, { days: 1, maxCandidates: 15, dreamQuota: 2 });
+      const highCount = res.candidates.filter((c) => c.isBtw || c.tier === "P0").length;
+      const snap = { at: Date.now(), day: today, result: res, count: res.candidates.length, highCount };
+      plugin._deltaPulse = snap;
+      return snap;
+    } catch {
+      return null;
+    } finally {
+      plugin._deltaPulsePromise = null;
+    }
+  })();
+  return plugin._deltaPulsePromise;
 }
 async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = {}) {
   const inboxDir = trimSlashes(plugin.settings.inboxFolder || "");
@@ -6179,14 +6514,20 @@ async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = {}) {
   }
   const line = existing && cur.trim() ? `
 ${clean}` : clean;
+  markSelfWrite(plugin);
   const res = await appendLine(vault, targetPath, "", line, "");
   plugin.poolService.cache = null;
+  invalidateDeltaPulse(plugin);
   return {
     ok: true,
     path: targetPath,
     undo: async () => {
+      markSelfWrite(plugin);
       const ok = await res.undo();
-      if (ok) plugin.poolService.cache = null;
+      if (ok) {
+        plugin.poolService.cache = null;
+        invalidateDeltaPulse(plugin);
+      }
       return ok;
     }
   };
@@ -6202,13 +6543,19 @@ async function saveTutorCandidate(plugin, cand, todayIso, reasonLabel = "") {
     if (cand?.key && cur.includes(`key=${cand.key}`)) return { ok: false, reason: "harvestDupKey" };
     if (cur.includes(line)) return { ok: false, reason: "dupTarget" };
   }
+  markSelfWrite(plugin);
   const res = await appendLine(vault, targetPath, "", line, "");
   plugin.poolService.cache = null;
+  invalidateDeltaPulse(plugin);
   return {
     ok: true,
     undo: async () => {
+      markSelfWrite(plugin);
       const ok = await res.undo();
-      if (ok) plugin.poolService.cache = null;
+      if (ok) {
+        plugin.poolService.cache = null;
+        invalidateDeltaPulse(plugin);
+      }
       return ok;
     }
   };
@@ -6224,8 +6571,18 @@ async function dismissCandidate(plugin, cand, todayIso) {
   const linkM = stripCognitiveMarks(cand.text || "").match(/\[\[([^\]|#\n]+)/);
   const topic = linkM ? linkM[1].trim() : cand.projects?.[0] || "";
   const line = `- ${todayIso} \`${cand.key}\`` + (topic ? ` [[${topic}]]` : "");
+  markSelfWrite(plugin);
   const res = await appendLine(vault, targetPath, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-  return { ok: true, undo: res.undo };
+  invalidateDeltaPulse(plugin);
+  return {
+    ok: true,
+    undo: async () => {
+      markSelfWrite(plugin);
+      const ok = await res.undo();
+      if (ok) invalidateDeltaPulse(plugin);
+      return ok;
+    }
+  };
 }
 async function generateDraftWithLlm(plugin, cand, { langCode = "zh", coolIso = "", reasonLabel = "" } = {}) {
   const prompt = buildDeltaCardPrompt(cand, { langCode, coolIso });
@@ -6249,6 +6606,9 @@ ${(blocks || []).join("\n").slice(0, 400)}`) }, { coolIso, reasonLabel: langCode
 }
 
 // src/inbox.js
+function markSelf(plugin) {
+  if (plugin) plugin._internalWriteAt = Date.now();
+}
 function insertIntoTarget(data, cleaned, beforeRe) {
   const L = data.split("\n");
   if (beforeRe) {
@@ -6302,6 +6662,7 @@ async function promoteDraft(plugin, draft, todayIso = "") {
   if ((await vault.cachedRead(targetFile)).includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
   const beforeRe = parseAnchorRe(plugin.settings.inboxInsertBefore);
   let beforeTarget = "", afterTarget = "";
+  markSelf(plugin);
   await vault.process(targetFile, (data) => {
     beforeTarget = data;
     afterTarget = insertIntoTarget(data, cleaned, beforeRe);
@@ -6316,10 +6677,12 @@ async function promoteDraft(plugin, draft, todayIso = "") {
   const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const logUndo = await logPromotedKey(vault, trimSlashes(plugin.settings.inboxFolder || ""), meta.key, draft.text, meta.src, day);
   plugin.poolService.cache = null;
+  plugin._deltaPulse = null;
   return {
     ok: true,
     targetPath,
     undo: async () => {
+      markSelf(plugin);
       if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
       if (!await restoreExact(vault, targetFile, afterTarget, beforeTarget)) {
         await restoreExact(vault, draft.file, srcDel.before, srcDel.after);
@@ -6327,6 +6690,7 @@ async function promoteDraft(plugin, draft, todayIso = "") {
       }
       if (logUndo) await logUndo();
       plugin.poolService.cache = null;
+      plugin._deltaPulse = null;
       return true;
     }
   };
@@ -6341,6 +6705,7 @@ async function promoteBlockDirect(plugin, blockText, { key = "", src = "", today
   if ((await vault.cachedRead(targetFile)).includes(cleaned.trim())) return { ok: false, reason: "dupTarget", targetPath };
   const beforeRe = parseAnchorRe(plugin.settings.inboxInsertBefore);
   let beforeTarget = "", afterTarget = "";
+  markSelf(plugin);
   await vault.process(targetFile, (data) => {
     beforeTarget = data;
     afterTarget = insertIntoTarget(data, cleaned, beforeRe);
@@ -6349,13 +6714,16 @@ async function promoteBlockDirect(plugin, blockText, { key = "", src = "", today
   const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const logUndo = await logPromotedKey(vault, trimSlashes(plugin.settings.inboxFolder || ""), key || meta.key, raw, src || meta.src, day);
   plugin.poolService.cache = null;
+  plugin._deltaPulse = null;
   return {
     ok: true,
     targetPath,
     undo: async () => {
+      markSelf(plugin);
       if (!await restoreExact(vault, targetFile, afterTarget, beforeTarget)) return false;
       if (logUndo) await logUndo();
       plugin.poolService.cache = null;
+      plugin._deltaPulse = null;
       return true;
     }
   };
@@ -6364,6 +6732,7 @@ async function editDraft(plugin, draft, nextText) {
   const clean = String(nextText || "").trimEnd();
   if (!clean.trim()) return { ok: false, reason: "changed" };
   if (clean === draft.text) return { ok: true, text: clean, unchanged: true, undo: async () => true };
+  markSelf(plugin);
   const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, clean);
   if (!res.ok) return { ok: false, reason: "changed" };
   plugin.poolService.cache = null;
@@ -6372,6 +6741,7 @@ async function editDraft(plugin, draft, nextText) {
     text: clean,
     unchanged: false,
     undo: async () => {
+      markSelf(plugin);
       const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6380,6 +6750,7 @@ async function editDraft(plugin, draft, nextText) {
 }
 async function dismissDraft(plugin, draft, todayIso) {
   const vault = plugin.app.vault;
+  markSelf(plugin);
   const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
   if (!srcDel.ok) return { ok: false, reason: "changed" };
   let logUndo = null;
@@ -6390,12 +6761,15 @@ async function dismissDraft(plugin, draft, todayIso) {
     logUndo = (await appendLine(vault, `${inboxDir}/_dismissed.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n")).undo;
   }
   plugin.poolService.cache = null;
+  plugin._deltaPulse = null;
   return {
     ok: true,
     undo: async () => {
+      markSelf(plugin);
       if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
       if (logUndo) await logUndo();
       plugin.poolService.cache = null;
+      plugin._deltaPulse = null;
       return true;
     }
   };
@@ -6422,6 +6796,7 @@ async function deferDraft(plugin, draft, todayIso) {
   const nextCool = shiftIsoDay(base, 1), lines = draft.text.split("\n");
   const idx = Math.max(0, lines.findIndex((l) => /<!--\s*cw:/.test(l)));
   lines[idx] = setCwCool(lines[idx], nextCool);
+  markSelf(plugin);
   const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, lines.join("\n"));
   if (!res.ok) return { ok: false, reason: "changed" };
   plugin.poolService.cache = null;
@@ -6429,6 +6804,7 @@ async function deferDraft(plugin, draft, todayIso) {
     ok: true,
     cool: nextCool,
     undo: async () => {
+      markSelf(plugin);
       const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6443,6 +6819,7 @@ async function moveDraftToTutor(plugin, draft) {
   let summary = plain(firstRaw.replace(CARD_TAG_STRIP_RE, "")) || plain(draft.text);
   if (summary.length > 120) summary = summary.slice(0, 119) + "…";
   const meta = Object.keys(draft.meta || {}).length ? draft.meta : parseCwMeta(draft.text);
+  markSelf(plugin);
   const tgt = await appendLine(vault, `${inboxDir}/Tutor Queue.md`, "", `- [ ] ${summary} #ct/tutor${fmtCw(meta)}`);
   const srcDel = await removeExactBlock(vault, draft.file, draft.line, draft.text);
   if (!srcDel.ok) {
@@ -6453,6 +6830,7 @@ async function moveDraftToTutor(plugin, draft) {
   return {
     ok: true,
     undo: async () => {
+      markSelf(plugin);
       if (!await restoreExact(vault, draft.file, srcDel.after, srcDel.before)) return false;
       await tgt.undo();
       plugin.poolService.cache = null;
@@ -6462,12 +6840,14 @@ async function moveDraftToTutor(plugin, draft) {
 }
 async function keepPlainDraft(plugin, draft) {
   const next = stripCognitiveMarks(unCloze(draft.text.replace(CARD_TAG_STRIP_RE, "")));
+  markSelf(plugin);
   const res = await swapExactBlock(plugin.app.vault, draft.file, draft.line, draft.text, next);
   if (!res.ok) return { ok: false, reason: "changed" };
   plugin.poolService.cache = null;
   return {
     ok: true,
     undo: async () => {
+      markSelf(plugin);
       const ok = await restoreExact(plugin.app.vault, draft.file, res.after, res.before);
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6477,12 +6857,14 @@ async function keepPlainDraft(plugin, draft) {
 async function toggleTutorDone(plugin, item) {
   const next = item.text.replace(/^(\s*-\s+\[)\s(\])/, "$1x$2");
   if (next === item.text) return { ok: false, reason: "changed" };
+  markSelf(plugin);
   const res = await swapExactBlock(plugin.app.vault, item.file, item.line, item.text, next);
   if (!res.ok) return { ok: false, reason: "changed" };
   plugin.poolService.cache = null;
   return {
     ok: true,
     undo: async () => {
+      markSelf(plugin);
       const ok = await restoreExact(plugin.app.vault, item.file, res.after, res.before);
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6505,6 +6887,7 @@ async function queueTutorItem(plugin, { text = "", src = "", reason = "", key = 
     if (key && cur.includes(`key=${key}`)) return { ok: false, reason: "harvestDupKey", targetPath, summary };
     if (cur.includes(`- [ ] ${summary} #ct/tutor`)) return { ok: false, reason: "dupTarget", targetPath, summary };
   }
+  markSelf(plugin);
   const res = await appendLine(vault, targetPath, "", line, "");
   plugin.poolService.cache = null;
   return {
@@ -6513,6 +6896,7 @@ async function queueTutorItem(plugin, { text = "", src = "", reason = "", key = 
     line,
     summary,
     undo: async () => {
+      markSelf(plugin);
       const ok = await res.undo();
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6533,6 +6917,7 @@ async function replaceCardBlock(plugin, item, nextRaw) {
   }
   cleaned = nextLines.join("\n");
   if (cleaned === item.text) return { ok: true, text: cleaned, unchanged: true, undo: async () => true };
+  markSelf(plugin);
   const res = await swapExactBlock(plugin.app.vault, item.file, item.line, item.text, cleaned);
   if (!res.ok) return { ok: false, reason: "changed" };
   plugin.poolService.cache = null;
@@ -6541,6 +6926,7 @@ async function replaceCardBlock(plugin, item, nextRaw) {
     text: cleaned,
     unchanged: false,
     undo: async () => {
+      markSelf(plugin);
       const ok = await restoreExact(plugin.app.vault, item.file, res.after, res.before);
       if (ok) plugin.poolService.cache = null;
       return ok;
@@ -6585,8 +6971,7 @@ function flowTierLabel(tier) {
 function renderFlowPill(container, flowCount) {
   const n = Math.max(0, Number(flowCount) || 0);
   if (n < 2) return;
-  const tier = flowTier(n);
-  const lbl = flowTierLabel(tier);
+  const tier = flowTier(n), lbl = flowTierLabel(tier);
   container.createSpan({
     cls: `cw-flow-pill is-lv${tier}`,
     text: lbl ? `✦ ${n} · ${lbl}` : `✦ ${n}`,
@@ -6622,8 +7007,7 @@ function checkQuestFx(view, todayBiz, seedOnly = false) {
     view._seenQuestsDay = todayBiz;
     view._seenQuests = /* @__PURE__ */ new Set();
   }
-  const q = getDailyQuests(p, todayBiz);
-  const newly = [];
+  const q = getDailyQuests(p, todayBiz), newly = [];
   for (const item of q.items) {
     if (item.done && !view._seenQuests.has(item.id)) {
       view._seenQuests.add(item.id);
@@ -6637,7 +7021,42 @@ function checkQuestFx(view, todayBiz, seedOnly = false) {
   }
   if (s.fxAnim) {
     const target = view.goalEl?.querySelector(".cw-quest-pill") || view.goalEl;
-    if (target?.isConnected) FX.float(target.getBoundingClientRect(), t("questDoneFloat"), "is-milestone");
+    if (target?.isConnected) {
+      FX.float(target.getBoundingClientRect(), t("questDoneFloat"), "is-milestone");
+      FX.pulsePill(target);
+    }
+  }
+}
+function playTriageFx(view, elOrRect, kind = "promote") {
+  const p = view?.plugin;
+  if (!p) return;
+  const s = p.settings, isPlay = p.isPlayMode(), vol = fxVol(s), pack = isPlay ? normalizeFxPack(s.fxPack) : "classic";
+  const rect = elOrRect?.getBoundingClientRect ? elOrRect.getBoundingClientRect() : elOrRect;
+  if (s.fxSound) {
+    if (kind === "dismiss") FX.erase(vol, pack);
+    else if (kind === "star") FX.star(vol, isPlay ? pack : "marimba");
+    else if (isPlay) FX.stamp(vol, pack);
+    else FX.up(vol, 0, "classic");
+  }
+  if (!s.fxAnim || !rect) return;
+  if (!isPlay) {
+    if (kind !== "dismiss") FX.burst(rect, true);
+    return;
+  }
+  if (kind === "dismiss") return;
+  const isStar = kind === "star", isProm = kind === "promote";
+  FX.burst(rect, true, isStar, isStar ? "star" : "stamp");
+  FX.float(rect, t(isStar ? "starFloat" : isProm ? "promoteFloat" : "draftFloat"), isStar ? "is-milestone" : "is-rescue");
+  const target = view.goalEl?.querySelector(".cw-quest-pill, .cw-trail-walker, .cw-goal-text");
+  if (target?.isConnected) {
+    FX.sparkTo(rect, target.getBoundingClientRect(), {
+      color: isStar ? "#ffd166" : "#5cc495",
+      gold: isStar,
+      onArrive: () => {
+        FX.hopWalker(view.goalEl);
+        FX.pulsePill(view.goalEl?.querySelector(".cw-quest-pill"));
+      }
+    });
   }
 }
 function tryResolveLeech(view, cardEl, st, rect = null, delayMs = 0) {
@@ -6659,47 +7078,33 @@ function tryResolveLeech(view, cardEl, st, rect = null, delayMs = 0) {
   return true;
 }
 function renderTrailBar(container, done, goal) {
-  const g = Math.max(1, Number(goal) || 1);
-  const d = Math.max(0, Number(done) || 0);
-  const over = d > g;
-  const goalPct = over ? 82 : 94;
-  const mainRatio = Math.min(1, d / g);
-  const mainPct = mainRatio * goalPct;
+  const g = Math.max(1, Number(goal) || 1), d = Math.max(0, Number(done) || 0), over = d > g;
+  const goalPct = over ? 82 : 94, mainRatio = Math.min(1, d / g), mainPct = mainRatio * goalPct;
   const bonusRatio = over ? Math.min(1, (d - g) / Math.max(5, g)) : 0;
   const walkerPct = over ? goalPct + bonusRatio * (100 - goalPct) : mainPct;
   const wrap = container.createDiv({ cls: "cw-trail" + (d >= g ? " is-met" : "") });
   const svg = wrap.createSvg("svg", { cls: "cw-trail-svg", attr: { viewBox: "0 0 200 16", preserveAspectRatio: "none" } });
-  const goalX = goalPct / 100 * 200;
-  const mainX = Math.max(4, mainPct / 100 * 200);
-  const walkX = Math.max(goalX, walkerPct / 100 * 200);
+  const goalX = goalPct / 100 * 200, mainX = Math.max(4, mainPct / 100 * 200), walkX = Math.max(goalX, walkerPct / 100 * 200);
   svg.createSvg("line", { cls: "cw-trail-track", attr: { x1: 4, y1: 8, x2: goalX, y2: 8, "vector-effect": "non-scaling-stroke" } });
   if (over) {
     svg.createSvg("line", { cls: "cw-trail-bonus-track", attr: { x1: goalX, y1: 8, x2: 196, y2: 8, "vector-effect": "non-scaling-stroke" } });
     svg.createSvg("line", { cls: "cw-trail-bonus-fill", attr: { x1: goalX, y1: 8, x2: walkX, y2: 8, "vector-effect": "non-scaling-stroke" } });
   }
-  if (d > 0) {
-    svg.createSvg("line", { cls: "cw-trail-fill", attr: { x1: 4, y1: 8, x2: mainX, y2: 8, "vector-effect": "non-scaling-stroke" } });
-  }
+  if (d > 0) svg.createSvg("line", { cls: "cw-trail-fill", attr: { x1: 4, y1: 8, x2: mainX, y2: 8, "vector-effect": "non-scaling-stroke" } });
   for (const f of [0.25, 0.5, 0.75]) {
-    const mark = wrap.createSpan({ cls: "cw-trail-mark" + (mainRatio >= f ? " is-passed" : "") });
-    mark.setCssStyles({ left: `${(f * goalPct).toFixed(2)}%` });
+    wrap.createSpan({ cls: "cw-trail-mark" + (mainRatio >= f ? " is-passed" : "") }).setCssStyles({ left: `${(f * goalPct).toFixed(2)}%` });
   }
   const lamp = wrap.createSpan({
     cls: "cw-trail-lamp" + (d >= g ? " is-lit" : d === g - 1 ? " is-last-one" : ""),
     attr: d === g - 1 ? { "aria-label": t("goalLastOne") } : void 0
   });
   lamp.setCssStyles({ left: `${goalPct}%` });
-  const lsvg = lamp.createSvg("svg", { attr: { viewBox: "0 0 16 16" } });
-  lsvg.createSvg("path", { attr: { d: "M6 2h4M5 5h6l-.8 7H5.8L5 5zM4 13h8" } });
-  const walker = wrap.createSpan({ cls: "cw-trail-walker" });
-  walker.setCssStyles({ left: `${Math.max(2, Math.min(98, walkerPct)).toFixed(2)}%` });
+  lamp.createSvg("svg", { attr: { viewBox: "0 0 16 16" } }).createSvg("path", { attr: { d: "M6 2h4M5 5h6l-.8 7H5.8L5 5zM4 13h8" } });
+  wrap.createSpan({ cls: "cw-trail-walker" }).setCssStyles({ left: `${Math.max(2, Math.min(98, walkerPct)).toFixed(2)}%` });
 }
 function renderGoalExtras(view, g, row, { streakInfo, showRestPass, quests }) {
   if (showRestPass && streakInfo.passes > 0) {
-    const tip = t(streakInfo.passes >= REST_PASS_MAX ? "restPassFullTip" : "restPassTip", {
-      n: streakInfo.passes,
-      left: streakInfo.nextPassIn
-    });
+    const tip = t(streakInfo.passes >= REST_PASS_MAX ? "restPassFullTip" : "restPassTip", { n: streakInfo.passes, left: streakInfo.nextPassIn });
     row.createSpan({ cls: "cw-rest-badge", text: `🛡×${streakInfo.passes}`, attr: { "aria-label": tip } });
   }
   if (!quests) return;
@@ -6718,12 +7123,10 @@ function renderGoalExtras(view, g, row, { streakInfo, showRestPass, quests }) {
   const det = g.createDiv({ cls: "cw-quest-detail" });
   det.createDiv({ cls: "cw-quest-h", text: t("questsHead") });
   for (const q of quests.items) {
-    const r = det.createDiv({ cls: "cw-quest-row" + (q.done ? " is-done" : "") });
-    const top = r.createDiv({ cls: "cw-quest-line" });
+    const r = det.createDiv({ cls: "cw-quest-row" + (q.done ? " is-done" : "") }), top = r.createDiv({ cls: "cw-quest-line" });
     top.createSpan({ text: questLabel(q) });
     top.createSpan({ cls: "cw-quest-num", text: q.done ? "✓" : `${q.progress}/${q.target}` });
-    const bar = r.createDiv({ cls: "cw-quest-bar" });
-    bar.createDiv({ cls: "cw-quest-fill" }).setCssStyles({ width: `${Math.min(100, q.progress / q.target * 100)}%` });
+    r.createDiv({ cls: "cw-quest-bar" }).createDiv({ cls: "cw-quest-fill" }).setCssStyles({ width: `${Math.min(100, q.progress / q.target * 100)}%` });
   }
   renderUpcomingHill(det, view.plugin.scheduler.upcomingDue(7));
 }
@@ -6739,8 +7142,7 @@ function renderUpcomingHill(container, buckets) {
   if (!Array.isArray(buckets) || !buckets.length) return;
   const total = buckets.reduce((s, b) => s + b.count, 0);
   if (!total) return;
-  const max = Math.max(1, ...buckets.map((b) => b.count));
-  const box = container.createDiv({ cls: "cw-hill" });
+  const max = Math.max(1, ...buckets.map((b) => b.count)), box = container.createDiv({ cls: "cw-hill" });
   box.createDiv({ cls: "cw-hill-h", text: t("hillHead", { n: total }) });
   const svg = box.createSvg("svg", { cls: "cw-hill-svg", attr: { viewBox: "0 0 210 34", preserveAspectRatio: "none" } });
   const pts = buckets.map((b, i) => ({ x: 4 + i / Math.max(1, buckets.length - 1) * 202, y: 30 - b.count / max * 23 }));
@@ -6754,9 +7156,7 @@ function renderUpcomingHill(container, buckets) {
   svg.createSvg("path", { cls: "cw-hill-area", attr: { d: `${lineD} L ${last.x.toFixed(1)} 32 L ${pts[0].x.toFixed(1)} 32 Z` } });
   svg.createSvg("path", { cls: "cw-hill-line", attr: { d: lineD, "vector-effect": "non-scaling-stroke" } });
   const cols = box.createDiv({ cls: "cw-hill-cols" });
-  buckets.forEach((b, i) => {
-    cols.createSpan({ cls: "cw-hill-col", text: i === 0 ? t("hillToday") : b.day.slice(8), attr: { "aria-label": t("dayTip", { d: b.day, n: b.count }) } });
-  });
+  buckets.forEach((b, i) => cols.createSpan({ cls: "cw-hill-col", text: i === 0 ? t("hillToday") : b.day.slice(8), attr: { "aria-label": t("dayTip", { d: b.day, n: b.count }) } }));
 }
 function openWalkStyleMenu(view, evt, todayBiz) {
   const p = view.plugin, cur = normalizeWalkStyle(p.local.walkStyle), menu = new import_obsidian7.Menu();
@@ -6812,7 +7212,15 @@ function drawCheckSvg(box) {
   svg.createSvg("circle", { attr: { cx: 26, cy: 26, r: 23 } });
   svg.createSvg("path", { attr: { d: "M15 27 l7 7 l15 -16" } });
 }
-function renderFinishCard(view, box, { done, goal, wrappedUp, isPlay, recap, dayPlay, quests, today, onMore, onResumeGoal }) {
+function renderDeltaBridge(container, deltaBridge) {
+  if (!deltaBridge?.onOpenInbox) return;
+  const { pulseCount = 0, readyDrafts = 0, onOpenInbox } = deltaBridge;
+  if (!pulseCount && !readyDrafts) return;
+  const label = pulseCount > 0 ? t("finishDeltaPulse", { n: pulseCount }) : t("finishInboxBridge", { n: readyDrafts });
+  const btn = container.createEl("button", { cls: "cw-delta-bridge", text: label });
+  btn.onclick = () => onOpenInbox(pulseCount > 0);
+}
+function renderFinishCard(view, box, { done, goal, wrappedUp, isPlay, recap, dayPlay, quests, today, deltaBridge, onMore, onResumeGoal }) {
   const met = done >= goal;
   box.empty();
   box.className = "cw-finish" + (met ? " is-met" : "") + (isPlay ? " is-recap" : "");
@@ -6822,55 +7230,51 @@ function renderFinishCard(view, box, { done, goal, wrappedUp, isPlay, recap, day
   box.createDiv({ cls: "cw-finish-t", text: title });
   box.createDiv({ cls: "cw-hint", text: hint });
   if (!isPlay) {
+    renderDeltaBridge(box, deltaBridge);
     const btns2 = box.createDiv({ cls: "cw-finish-btns" });
     btns2.createEl("button", { text: t("more10") }).onclick = () => onMore(10);
     if (wrappedUp && !met && onResumeGoal) btns2.createEl("button", { text: t("resumeGoal") }).onclick = onResumeGoal;
     return;
   }
   const fallback = dayPlayToRecap(dayPlay);
-  const hasSession = recap && (recap.answered || recap.burned || recap.leeches);
-  const r = hasSession ? recap : fallback || recap || { answered: 0, ms: 0, rescued: 0, milestones: 0, burned: 0, leeches: 0, subjects: {}, oldest: null };
+  const hasSession = recap && (recap.answered || recap.burned || recap.helped || recap.leeches);
+  const r = hasSession ? recap : fallback || recap || { answered: 0, ms: 0, rescued: 0, milestones: 0, burned: 0, helped: 0, leeches: 0, subjects: {}, oldest: null };
   const card = box.createDiv({ cls: "cw-recap" + (met ? " is-met" : "") });
   const head = card.createDiv({ cls: "cw-recap-head" });
   head.createSpan({ cls: "cw-recap-stamp", text: `Card Walk · ${today}` });
-  const steps = r.answered || done;
-  const mins = r.ms > 0 ? Math.max(1, Math.round(r.ms / 6e4)) : 0;
+  const steps = r.answered || done, mins = r.ms > 0 ? Math.max(1, Math.round(r.ms / 6e4)) : 0;
   const statsText = mins ? t("recapStats", { n: steps, m: mins }) : t("recapStepsOnly", { n: steps });
   head.createSpan({ cls: "cw-recap-stats", text: statsText });
   const hiTexts = [];
   if (r.rescued) hiTexts.push(t("recapRescued", { n: r.rescued }));
   if (r.milestones) hiTexts.push(t("recapMilestones", { n: r.milestones }));
+  if (r.helped) hiTexts.push(t("recapHelped", { n: r.helped }));
   if (r.burned) hiTexts.push(t("recapBurned", { n: r.burned }));
   if (r.leeches) hiTexts.push(t("recapLeeches", { n: r.leeches }));
   if (quests?.done > 0) hiTexts.push(t("recapQuests", { d: quests.done, total: quests.total }));
   if (hiTexts.length) {
     const chips = card.createDiv({ cls: "cw-recap-chips" });
-    hiTexts.forEach((tx, i) => {
-      const chip = chips.createSpan({ cls: "cw-recap-chip", text: tx });
-      chip.setCssStyles({ animationDelay: `${120 + i * 60}ms` });
-    });
+    hiTexts.forEach((tx, i) => chips.createSpan({ cls: "cw-recap-chip", text: tx }).setCssStyles({ animationDelay: `${120 + i * 60}ms` }));
   }
   let oldestText = "";
   if (r.oldest) {
     const prefix = r.oldest.prevIvl != null && r.oldest.prevIvl >= 14 ? t("recapOldestDays", { d: Math.round(r.oldest.prevIvl) }) : t("recapOldestLate");
     oldestText = r.oldest.title ? `${prefix} · ${r.oldest.title}` : prefix;
-    const row = card.createEl("button", { cls: "cw-recap-oldest", text: oldestText });
-    row.onclick = (evt) => {
+    card.createEl("button", { cls: "cw-recap-oldest", text: oldestText }).onclick = (evt) => {
       const f = view.app.vault.getAbstractFileByPath(r.oldest.path);
       if (f) openAt(view.app, f, r.oldest.line || 0, evt);
     };
   }
   const subjEntries = Object.entries(r.subjects || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
   if (subjEntries.length >= 2) {
-    const total = subjEntries.reduce((s, [, n]) => s + n, 0);
+    const total = subjEntries.reduce((s, [, n]) => s + n, 0), hues = [228, 152, 34, 275, 195, 12];
     const bar = card.createDiv({ cls: "cw-recap-bar", attr: { "aria-label": subjEntries.map(([k, n]) => `${k} ${n}`).join(" · ") } });
-    const hues = [228, 152, 34, 275, 195, 12];
     subjEntries.forEach(([name, count], i) => {
-      const seg = bar.createSpan({ cls: "cw-recap-seg", attr: { "aria-label": `${name}: ${count}` } });
-      seg.setCssStyles({ width: `${count / total * 100}%`, backgroundColor: `hsl(${hues[i % hues.length]}, 55%, 64%)` });
+      bar.createSpan({ cls: "cw-recap-seg", attr: { "aria-label": `${name}: ${count}` } }).setCssStyles({ width: `${count / total * 100}%`, backgroundColor: `hsl(${hues[i % hues.length]}, 55%, 64%)` });
     });
   }
   renderUpcomingHill(card, view.plugin.scheduler.upcomingDue(7));
+  renderDeltaBridge(card, deltaBridge);
   const btns = card.createDiv({ cls: "cw-finish-btns" });
   btns.createEl("button", { text: t("more5") }).onclick = () => onMore(5);
   btns.createEl("button", { text: t("more10") }).onclick = () => onMore(10);
@@ -6919,7 +7323,7 @@ var FocusController = class {
   }
   onEscape(evt, viewType) {
     if (!this.focused || evt.key !== "Escape" || evt.metaKey || evt.ctrlKey || evt.altKey || evt.shiftKey || evt.isComposing) return;
-    if (evt.target instanceof HTMLElement && evt.target.closest(".cw-tutor-drawer")) return;
+    if (typeof evt.target?.closest === "function" && evt.target.closest(".cw-tutor-drawer, .cw-draft-ed, .cw-tutor-save")) return;
     if (this.view.app.workspace.getActiveViewOfType(viewType) !== this.view) return;
     this.exit();
     evt.preventDefault();
@@ -7112,7 +7516,8 @@ var GamepadController = class {
       this.stop();
       return;
     }
-    const canAct = !document.hidden && v.activeMode !== "inbox" && v.activeMode !== "tutor" && v.app.workspace.getActiveViewOfType(this.viewType) === v && !(document.activeElement instanceof HTMLElement && document.activeElement.closest("input, textarea, select, [contenteditable='true']"));
+    const ae = v.contentEl?.ownerDocument?.activeElement;
+    const canAct = !document.hidden && v.activeMode !== "inbox" && v.activeMode !== "tutor" && v.app.workspace.getActiveViewOfType(this.viewType) === v && !(typeof ae?.closest === "function" && ae.closest("input, textarea, select, [contenteditable='true']"));
     const activeIndices = /* @__PURE__ */ new Set();
     for (const pad of pads) {
       activeIndices.add(pad.index);
@@ -7219,100 +7624,171 @@ var import_obsidian13 = require("obsidian");
 // src/inbox-tools.js
 var import_obsidian11 = require("obsidian");
 
-// src/alpha-log.js
-var helpedCache = /* @__PURE__ */ new WeakMap();
-var HELPED_TTL_MS = 30 * 1e3;
-function invalidateAlphaCache(vault) {
-  if (vault) helpedCache.delete(vault);
-}
-function alphaKeyOf(item) {
-  const k = parseCwMeta(item?.text || "").key;
-  if (k && /^[A-Za-z0-9_-]+$/.test(k)) return k;
-  return deltaKey(`${item?.file?.path || ""}
-${stripCognitiveMarks(item?.text || "").slice(0, 160)}`);
-}
-function entryLine(item, day, tag = "") {
-  const key = alphaKeyOf(item);
-  const clean = stripCognitiveMarks(item?.text || "");
-  const linkM = clean.match(/\[\[([^\]|#\n]+)/);
-  const topic = linkM ? linkM[1].trim() : "";
-  const src = item?.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
-  return {
-    key,
-    line: `- ${day} \`${key}\`` + (tag ? ` [${tag}]` : "") + (topic ? ` [[${topic}]]` : "") + (src ? ` · ${src}` : "")
-  };
-}
-async function readHelpedEntries(plugin) {
-  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || "");
-  const vault = plugin.app?.vault;
-  if (!inboxDir || !vault) return [];
-  const logPath = `${inboxDir}/_helped.md`;
-  const cached = helpedCache.get(vault);
-  if (cached && cached.logPath === logPath && Date.now() - cached.at < HELPED_TTL_MS) return cached.entries;
-  const f = vault.getAbstractFileByPath(logPath);
-  const raw = f ? await vault.cachedRead(f) : "";
-  const entries = raw ? parseDeltaLogEntries(raw) : [];
-  helpedCache.set(vault, { at: Date.now(), logPath, entries });
-  return entries;
-}
-async function readHelpedCount(plugin, item) {
-  if (!item || !trimSlashes(plugin.settings?.inboxFolder || "")) return 0;
-  const entries = await readHelpedEntries(plugin);
-  if (!entries.length) return 0;
-  const k = alphaKeyOf(item);
-  const src = item.file?.path ? `${item.file.path}#L${(item.line ?? 0) + 1}` : "";
-  let count = 0;
-  for (const e of entries) if (e.key === k || src && e.src === src) count++;
-  return count;
-}
-async function logHelpedCard(plugin, item, todayIso = "") {
-  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
-  if (!inboxDir || !vault || !item) return { ok: false, reason: "noTarget" };
-  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const { key, line } = entryLine(item, day);
-  const res = await appendLine(vault, `${inboxDir}/_helped.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-  invalidateAlphaCache(vault);
-  const count = await readHelpedCount(plugin, item);
-  return {
-    ok: true,
-    key,
-    count,
-    undo: async () => {
-      const ok = await res.undo();
-      if (ok) invalidateAlphaCache(vault);
-      return ok;
-    }
-  };
-}
-async function logRetiredCard(plugin, item, { tag = "obsolete", todayIso = "" } = {}) {
-  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
-  if (!inboxDir || !vault || !item) return { ok: true, key: "", undo: async () => true };
-  const day = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const { key, line } = entryLine(item, day, tag);
-  const res = await appendLine(vault, `${inboxDir}/_retired.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-  return { ok: true, key, undo: res.undo };
-}
-async function readWeeklyPromotedCount(plugin, todayIso = "") {
-  const inboxDir = trimSlashes(plugin.settings?.inboxFolder || ""), vault = plugin.app?.vault;
-  if (!inboxDir || !vault) return 0;
-  const f = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
-  if (!f) return 0;
-  const end = todayIso || plugin.tracker?.businessDay?.() || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const start = shiftIsoDay(end, -6);
-  return countRecentEntries(await vault.cachedRead(f), start, end);
-}
-
 // src/ui-shared.js
 var import_obsidian10 = require("obsidian");
+var UNDO_TTL_MS = 30 * 1e3;
+var UNDO_STACK_MAX = 10;
+var undoStack = [];
+function pruneUndoStack(now = Date.now()) {
+  for (let i = undoStack.length - 1; i >= 0; i--) {
+    if (now - undoStack[i].at > UNDO_TTL_MS) undoStack.splice(i, 1);
+  }
+}
+async function triggerLastUndo() {
+  pruneUndoStack();
+  const entry = undoStack.pop();
+  return entry ? entry.run() : false;
+}
 function undoNotice(msg, undoFn) {
   if (!undoFn) {
     new import_obsidian10.Notice(msg);
     return;
   }
+  let used = false;
+  const entry = {
+    at: Date.now(),
+    run: async () => {
+      if (used) return false;
+      used = true;
+      const idx = undoStack.indexOf(entry);
+      if (idx >= 0) undoStack.splice(idx, 1);
+      const ok = await undoFn();
+      new import_obsidian10.Notice(t(ok ? "undone" : "cantUndo"));
+      return !!ok;
+    }
+  };
+  pruneUndoStack(entry.at);
+  if (undoStack.length >= UNDO_STACK_MAX) undoStack.shift();
+  undoStack.push(entry);
   new import_obsidian10.Notice(createFragment((f) => {
     f.appendText(msg);
-    f.createEl("button", { text: t("undo") }).onclick = async () => new import_obsidian10.Notice(t(await undoFn() ? "undone" : "cantUndo"));
+    f.createEl("button", { text: t("undo") }).onclick = () => entry.run();
   }), 1e4);
+}
+function exitTriageRow(view, rowEl, selector = ".cw-harvest-item, .cw-triage-card") {
+  if (!rowEl?.isConnected) {
+    view.render();
+    return;
+  }
+  const live = [...view.contentEl.querySelectorAll(selector)].filter((el) => !el.hasClass("is-leaving"));
+  const idx = live.indexOf(rowEl);
+  const next = live[idx + 1] || live[idx - 1] || null;
+  view._wantSelectIdx = Math.max(0, idx < live.length - 1 ? idx : idx - 1);
+  if (next && view.selected === rowEl) view.select(next, true);
+  collapseCard(rowEl, () => {
+    rowEl.remove();
+    if (!view.contentEl?.isConnected) return;
+    if (!view.contentEl.querySelector(".is-leaving")) view.render();
+  });
+}
+function restoreTriageSelection(view, scopeEl, selector) {
+  const items = [...scopeEl.querySelectorAll(selector)].filter((el) => !el.hasClass("is-leaving"));
+  if (!items.length || view.selected?.isConnected) return;
+  const hasIdx = Number.isInteger(view._wantSelectIdx);
+  const idx = hasIdx ? Math.min(Math.max(0, view._wantSelectIdx), items.length - 1) : 0;
+  view._wantSelectIdx = null;
+  view.select(items[idx], hasIdx && idx > 0);
+}
+function bindDraftKeys(ta, { onSubmit, onCancel } = {}) {
+  if (!ta) return;
+  ta.addEventListener("keydown", (evt) => {
+    if ((evt.metaKey || evt.ctrlKey) && evt.key === "Enter" && !evt.isComposing) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      onSubmit?.();
+    } else if (evt.key === "Escape" && !evt.isComposing) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      onCancel?.();
+    }
+  });
+}
+function springClick(btn) {
+  if (!btn || btn.disabled) return false;
+  if (!reducedMotion()) {
+    btn.animate?.([
+      { transform: "scale(.9)" },
+      { transform: "scale(1.05)", offset: 0.62 },
+      { transform: "none" }
+    ], { duration: 150, easing: GLIDE_EASE });
+  }
+  btn.click();
+  return true;
+}
+function handleViewKey(view, evt, ViewClass) {
+  if (view.app.workspace.getActiveViewOfType(ViewClass) !== view || evt.metaKey || evt.ctrlKey || evt.altKey || evt.isComposing) return;
+  if (typeof evt.target?.closest === "function" && evt.target.closest("input, textarea, select, [contenteditable='true']")) return;
+  if (evt.key === "z" || evt.key === "Z") {
+    pruneUndoStack();
+    if (undoStack.length) {
+      evt.preventDefault();
+      triggerLastUndo();
+      return;
+    }
+  }
+  if (view.activeMode === "tutor") {
+    const act = mapTutorKey(evt.key);
+    if (!act) return;
+    const rows = [...view.contentEl.querySelectorAll(".cw-tutor-row:not(.is-leaving)")];
+    if (!rows.length) return;
+    const cur = view.selected?.isConnected && view.selected.hasClass("cw-tutor-row") ? view.selected : rows[0];
+    if (act.type === "nav") {
+      evt.preventDefault();
+      const i = rows.indexOf(cur), to = rows[Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + act.dir))];
+      view.select(to, true);
+      return;
+    }
+    const btn2 = cur.querySelector(`button[data-action="${act.type}"]`);
+    if (btn2 && !btn2.disabled) {
+      evt.preventDefault();
+      view.select(cur, true);
+      springClick(btn2);
+    }
+    return;
+  }
+  if (view.activeMode === "inbox") {
+    const act = mapInboxKey(evt.key);
+    if (!act) return;
+    const cards = [...view.contentEl.querySelectorAll(".cw-harvest-item:not(.is-leaving), .cw-triage-card:not(.is-leaving)")];
+    if (!cards.length) return;
+    const cur = view.selected?.isConnected && cards.includes(view.selected) ? view.selected : cards[0];
+    if (act.type === "nav") {
+      evt.preventDefault();
+      const i = cards.indexOf(cur), to = cards[Math.max(0, Math.min(cards.length - 1, (i < 0 ? 0 : i) + act.dir))];
+      view.select(to, true);
+      return;
+    }
+    const btn2 = act.type === "promoteNow" ? cur.querySelector('button[data-action="promoteNow"]') || cur.querySelector('button[data-action="promote"]') : cur.querySelector(`button[data-action="${act.type}"]`);
+    if (btn2 && !btn2.disabled) {
+      evt.preventDefault();
+      view.select(cur, true);
+      springClick(btn2);
+    }
+    return;
+  }
+  if (evt.key === "ArrowDown" || evt.key === "ArrowUp") {
+    if (!view.contentEl.querySelector(LIVE_SEL)) return;
+    evt.preventDefault();
+    view.stepCard(evt.key === "ArrowDown" ? 1 : -1);
+    return;
+  }
+  const c = view.selected?.isConnected && view.selected.matches(LIVE_SEL) ? view.selected : null;
+  if (!c) return;
+  if ((evt.key === "c" || evt.key === "C") && c.cwState?.cycleCrumb) {
+    if (c.cwState.cycleCrumb()) evt.preventDefault();
+    return;
+  }
+  let btn = null;
+  if (evt.key === " ") btn = c.querySelector(".cw-reveal") || c.querySelector(".cw-ease.is-3");
+  else if (evt.key === "Enter") btn = !c.querySelector(".cw-reveal") ? c.querySelector(".cw-ease.is-3") : null;
+  else if (evt.key === "t" || evt.key === "T") btn = c.querySelector(".cw-tutor-btn");
+  else if (evt.key === "s" || evt.key === "S") btn = c.querySelector(".cw-star-btn");
+  else if (/^[1-4]$/.test(evt.key)) {
+    const k = view.plugin.settings.simpleRating && evt.key === "2" ? "3" : evt.key;
+    btn = c.querySelector(`.cw-ease.is-${k}`);
+  }
+  if (evt.key === " " || btn) evt.preventDefault();
+  springClick(btn);
 }
 async function copyTutorPrompt(text) {
   try {
@@ -7418,6 +7894,15 @@ async function openMetaSrc(app, src, fallbackFile, fallbackLine = 0, evt = null)
   }
   await openAt(app, f, line, evt);
 }
+function renderSrcLink(view, wrap, item) {
+  const src = item.meta?.src;
+  if (!src) return;
+  const a = wrap.createEl("button", { cls: "cw-src-link", text: formatSrcLabel(src), attr: { "aria-label": src, title: src } });
+  a.onclick = (evt) => {
+    evt.stopPropagation();
+    openMetaSrc(view.app, src, item.file, item.line, evt);
+  };
+}
 function renderChipRow(parent, cls, chips, onSelect) {
   const row = parent.createDiv({ cls });
   for (const ch of chips) {
@@ -7428,8 +7913,151 @@ function renderChipRow(parent, cls, chips, onSelect) {
   }
   return row;
 }
+function renderPacingSlot(view, sec, pool, stale) {
+  const p = view.plugin, slot = sec.createDiv();
+  p.scheduler.recentAddedCount(pool).then((cnt) => {
+    if (stale() || !slot.isConnected || cnt == null) return;
+    const goal = p.tracker.goalTarget();
+    if (cnt / 14 * 8 > goal) slot.createDiv({ cls: "cw-pacing-hint", text: t("pacingHint", { c: cnt, g: goal }) });
+  });
+}
+function renderSubjectChips(view, sec, { subs, mode, paused, pool, since, canDraw }) {
+  const p = view.plugin, inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it));
+  const count = {};
+  let activeTotal = 0;
+  for (const it of inRange) {
+    const k = p.subjects.of(it);
+    count[k] = (count[k] || 0) + 1;
+    if (!paused.has(k)) activeTotal++;
+  }
+  const chips = [{ val: "main", label: t("all"), count: activeTotal, active: mode === "main", paused: false }];
+  for (const name of [...subs.map((x) => x.name), t("other")]) {
+    const m = "s:" + name, k = count[name] || 0;
+    if (k || m === mode) chips.push({ val: m, label: name, count: k, active: m === mode, paused: paused.has(name) });
+  }
+  renderChipRow(sec, "cw-subjects", chips, (m) => {
+    p.local.walkMode = m;
+    p.saveLocal();
+    view.render();
+  });
+}
+function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since, subj, canDraw }) {
+  if (!typeRules.length) return;
+  const p = view.plugin, list = allCards(pool).filter((it) => !it.lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && canDraw(it));
+  const counts = {};
+  for (const it of list) if (it.type) counts[it.type] = (counts[it.type] || 0) + 1;
+  const chips = [{ val: "", label: t("all"), count: list.length, active: typeFilter === "", paused: false }];
+  for (const r of typeRules) {
+    const k = counts[r.name] || 0;
+    if (k || typeFilter === r.name) chips.push({ val: r.name, label: r.name, count: k, active: typeFilter === r.name, paused: false });
+  }
+  renderChipRow(sec, "cw-subjects cw-types", chips, (val) => {
+    p.local.walkType = val;
+    p.saveLocal();
+    view.render();
+  });
+}
 
 // src/inbox-tools.js
+async function queueWalkCard(view, it, reason) {
+  const p = view.plugin;
+  const res = await queueTutorItem(p, { text: it.text, src: `${it.file.path}#L${it.line + 1}`, reason, todayIso: p.tracker.businessDay() });
+  if (!res.ok) {
+    new import_obsidian11.Notice(t(res.reason, { p: res.targetPath || "" }));
+    return false;
+  }
+  p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+  for (const v of p.views()) v.updateGoal();
+  undoNotice(t("queuedTutorMsg"), async () => {
+    const ok = await res.undo();
+    if (ok) {
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+      for (const v of p.views()) v.updateGoal();
+    }
+    return ok;
+  });
+  return true;
+}
+async function triggerMarkHelped(view, it, cardEl, anchorEl, { badgeEl = null, onChanged = null } = {}) {
+  const p = view.plugin;
+  const res = await logHelpedCard(p, it, p.tracker.businessDay());
+  if (!res.ok) return false;
+  await onChanged?.();
+  recordSessionHelped(view.recap, 1);
+  p.recordDayPlay((dp) => recordDayCount(dp, "helped", 1));
+  for (const v of p.views()) v.updateGoal();
+  playTriageFx(view, anchorEl || cardEl, "star");
+  if (p.isPlayMode()) {
+    if (cardEl) flashCardSweep(cardEl);
+    if (badgeEl) FX.pulsePill(badgeEl);
+  }
+  undoNotice(t("markedHelpedMsg"), async () => {
+    const ok = await res.undo();
+    if (ok) {
+      await onChanged?.();
+      recordSessionHelped(view.recap, -1);
+      p.recordDayPlay((dp) => recordDayCount(dp, "helped", -1));
+      for (const v of p.views()) v.updateGoal();
+    }
+    return ok;
+  });
+  return true;
+}
+function renderLeechBar(view, cardEl, st, onUncard) {
+  cardEl.querySelector(".cw-leech")?.remove();
+  const p = view.plugin, lt = Math.max(0, Number(p.settings.leechThreshold) || 0), lapses = Number(st.card?.lapses) || 0;
+  if (!st.revealed || st.answered || !lt || lapses < lt) return;
+  const bar = cardEl.createDiv({ cls: "cw-leech" });
+  bar.createSpan({ cls: "cw-leech-msg", text: t(p.isPlayMode() ? "leechPlayMsg" : "leechMsg", { n: lapses }) });
+  const btns = bar.createSpan({ cls: "cw-leech-btns" });
+  btns.createEl("button", { text: t("copyTutor") }).onclick = async (evt) => {
+    evt.stopPropagation();
+    const r = evt.currentTarget.getBoundingClientRect();
+    if (await copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) tryResolveLeech(view, cardEl, st, r);
+  };
+  if (getTutorDelegator(p)) {
+    btns.createEl("button", { text: t("dispatchTutor") }).onclick = async (evt) => {
+      evt.stopPropagation();
+      const r = evt.currentTarget.getBoundingClientRect();
+      if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) tryResolveLeech(view, cardEl, st, r);
+    };
+  }
+  if (trimSlashes(p.settings.inboxFolder || "")) {
+    btns.createEl("button", { text: t("queueTutorShort") }).onclick = async (evt) => {
+      evt.stopPropagation();
+      const r = evt.currentTarget.getBoundingClientRect();
+      if (await queueWalkCard(view, st.it, t("leechMsg", { n: lapses }))) tryResolveLeech(view, cardEl, st, r);
+    };
+  }
+  if (p.scheduler.canSuspendCard && st.card?.cardId) {
+    btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
+      evt.stopPropagation();
+      const r = evt.currentTarget.getBoundingClientRect();
+      try {
+        const res = await p.scheduler.suspendCard(st.card.cardId);
+        if (!p.scheduler.isLocal()) p.sync.snapSoon();
+        p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
+        tryResolveLeech(view, cardEl, st, r);
+        for (const v of p.views()) v.updateGoal();
+        undoNotice(t("suspendedOne"), async () => {
+          const ok = await res.undo();
+          if (ok) {
+            p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1));
+            for (const v of p.views()) v.updateGoal();
+          }
+          return ok;
+        });
+        st.done?.();
+      } catch (e) {
+        new import_obsidian11.Notice(t("notRecorded", { e: e.message || e }));
+      }
+    };
+  }
+  btns.createEl("button", { text: t("uncardShort") }).onclick = (evt) => {
+    evt.stopPropagation();
+    onUncard();
+  };
+}
 function addToMergeBasket(view, it) {
   if (!it) return;
   const basket = view._mergeCards || (view._mergeCards = []);
@@ -7491,10 +8119,11 @@ ${raw}`);
       } else {
         const isCard = /(?:^|\s)#(?:card|flashcard|reversed)\b|==[^=\n]+==/i.test(raw);
         const cls = classifyQuestion(raw, { mode: "journal", customRules: getCustomRuleSet(p.settings) });
-        draft = isCard ? normalizeLlmDraft(raw, { src: "", key, seen: 1 }, { coolIso: today, reasonLabel }) : buildTemplateDraft({ text: raw, src: "", key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+        draft = isCard ? normalizeLlmDraft(raw, { src: "", key, seen: 1 }, { coolIso: today, reasonLabel }) : buildTemplateDraft({ text: raw, src: "", key, seen: 1, conceptHint: cls?.conceptHint || "", query: cls?.queryHint || "", suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
       }
     }
     addBtn.disabled = true;
+    const rect = addBtn.getBoundingClientRect();
     try {
       const res = await saveInboxDraft(p, draft, { dateIso: today, key });
       if (!res.ok) {
@@ -7505,9 +8134,14 @@ ${raw}`);
       afterInp.value = "";
       singleInp.value = "";
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, "draft");
       undoNotice(t("harvestSaved", { p: res.path }), async () => {
         const ok = await res.undo();
-        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
@@ -7526,19 +8160,23 @@ ${raw}`);
     });
   }
 }
-function renderInboxBudgetBar(view, sec, todayIso) {
+function renderInboxBudgetBar(view, sec, todayIso, hasItems = false) {
   const p = view.plugin, bar = sec.createDiv({ cls: "cw-budget-bar" });
   const info = bar.createSpan({ cls: "cw-budget-info" });
   const budget = Math.max(0, Number(p.settings.inboxWeeklyBudget) || 0);
-  if (budget > 0) {
-    readWeeklyPromotedCount(p, todayIso).then((cnt) => {
-      if (!info.isConnected) return;
-      info.empty();
-      const chip = info.createSpan({ cls: "cw-hint" + (cnt >= budget ? " is-over" : ""), text: t("budgetLabel", { n: cnt, max: budget }) });
-      if (cnt >= budget) chip.createSpan({ cls: "cw-budget-warn", text: " " + t("budgetFull") });
-    });
-  }
+  readAlphaSummary(p, todayIso).then(({ weeklyPromoted, totalHelped }) => {
+    if (!info.isConnected) return;
+    info.empty();
+    if (budget > 0) {
+      const chip = info.createSpan({ cls: "cw-hint" + (weeklyPromoted >= budget ? " is-over" : ""), text: t("budgetLabel", { n: weeklyPromoted, max: budget }) });
+      if (weeklyPromoted >= budget) chip.createSpan({ cls: "cw-budget-warn", text: " " + t("budgetFull") });
+    }
+    if (totalHelped > 0) {
+      info.createSpan({ cls: "cw-alpha-chip cw-alpha-total", text: t("alphaHitChip", { n: totalHelped }) });
+    }
+  });
   const right = bar.createSpan({ cls: "cw-budget-acts" });
+  if (hasItems && !p.mobile) right.createSpan({ cls: "cw-hint cw-inbox-keys", text: t("inboxKeysHint") });
   const basketCount = view._mergeCards?.length || 0;
   const mLabel = t(view._mergeMode ? "mergeCancelBtn" : "mergeToggleBtn") + (!view._mergeMode && basketCount ? ` (${basketCount})` : "");
   right.createEl("button", { text: mLabel, cls: "cw-btn-quiet" + (view._mergeMode ? " is-active" : "") }).onclick = () => {
@@ -7560,8 +8198,10 @@ function renderPasteExtractBox(view, box, todayIso) {
   const acts = wrap.createDiv({ cls: "cw-actions" });
   const coolIso = shiftIsoDay(todayIso, 1), inboxFolder = trimSlashes(p.settings.inboxFolder || "") || "Card Inbox";
   const lc = lang();
+  let primaryBtn = null;
   if (hasTutorCredentials(p.settings)) {
     const aiBtn = acts.createEl("button", { text: t("pasteDeepAiBtn"), cls: "mod-cta" });
+    primaryBtn = aiBtn;
     aiBtn.onclick = async () => {
       const raw = ta.value.trim();
       if (!raw) {
@@ -7589,6 +8229,7 @@ function renderPasteExtractBox(view, box, todayIso) {
     };
   }
   const locBtn = acts.createEl("button", { text: t("pasteLocalBtn"), cls: hasTutorCredentials(p.settings) ? "" : "mod-cta" });
+  if (!primaryBtn) primaryBtn = locBtn;
   locBtn.onclick = async () => {
     const raw = ta.value.trim();
     if (!raw) {
@@ -7624,6 +8265,10 @@ function renderPasteExtractBox(view, box, todayIso) {
     }
     copyTutorPrompt(buildDeepDeltaPrompt(redactText(raw, 12e3), { langCode: lc, coolIso, inboxFolder }));
   };
+  bindDraftKeys(ta, { onSubmit: () => primaryBtn?.click(), onCancel: () => {
+    view._pasteOpen = false;
+    view.render();
+  } });
   const aiCards = view._pasteAiCards || [];
   if (!aiCards.length) return;
   const out = wrap.createDiv({ cls: "cw-paste-ai-out" });
@@ -7639,6 +8284,7 @@ function renderPasteExtractBox(view, box, todayIso) {
   const saveAll = out.createEl("button", { text: t("pasteSaveAll"), cls: "mod-cta" });
   saveAll.onclick = async () => {
     saveAll.disabled = true;
+    const rect = saveAll.getBoundingClientRect();
     const undos = [];
     let targetPath = "", lastErr = "", lastPath = "";
     try {
@@ -7659,11 +8305,16 @@ ${area.value}`);
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", undos.length));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, "draft");
       view._pasteAiCards = [];
       undoNotice(t("harvestSaved", { p: targetPath }), async () => {
         let ok = true;
         for (const fn of [...undos].reverse()) if (!await fn()) ok = false;
-        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
@@ -7741,10 +8392,11 @@ function renderMergePanel(view, sec, drafts, todayIso) {
   const commitRow = box.createDiv({ cls: "cw-actions" });
   const saveBtn = commitRow.createEl("button", { text: t("harvestSave") });
   const promBtn = commitRow.createEl("button", { text: t("harvestPromoteNow"), cls: "mod-cta" });
-  const runCommit = async (direct) => {
+  const runCommit = async (direct, btn) => {
     if (saveBtn.disabled || promBtn.disabled) return;
     saveBtn.disabled = true;
     promBtn.disabled = true;
+    const rect = btn.getBoundingClientRect();
     try {
       const undos = [], key = parseCwMeta(ta.value).key || deltaKey(`merge
 ${ta.value}`);
@@ -7770,6 +8422,8 @@ ${ta.value}`);
         }
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, direct ? "promote" : "draft");
       view._mergeCards = [];
       view._mergeDraftIds?.clear();
       view._mergePreview = "";
@@ -7777,7 +8431,10 @@ ${ta.value}`);
       undoNotice(t("mergeDoneMsg"), async () => {
         let ok = true;
         for (const fn of [...undos].reverse()) if (!await fn()) ok = false;
-        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
@@ -7787,8 +8444,17 @@ ${ta.value}`);
       if (promBtn.isConnected) promBtn.disabled = false;
     }
   };
-  saveBtn.onclick = () => runCommit(false);
-  promBtn.onclick = () => runCommit(true);
+  saveBtn.onclick = () => runCommit(false, saveBtn);
+  promBtn.onclick = () => runCommit(true, promBtn);
+  bindDraftKeys(ta, {
+    onSubmit: () => promBtn.click(),
+    onCancel: () => {
+      view._mergeMode = false;
+      view._mergeDraftIds?.clear();
+      view._mergePreview = "";
+      view.render();
+    }
+  });
 }
 
 // src/tutor-chat.js
@@ -7855,10 +8521,14 @@ function openTutorQueueChat(view, rowEl, item) {
     it: { file: item.file, line: item.line, text: item.summary, kind: "card", type: t("tutorLabel"), ctx: [] },
     revealed: true,
     isTutorQueue: true,
+    queueItem: item,
+    rowEl,
     card: null,
     metaSrc: item.meta?.src || `${item.file.path}#L${item.line + 1}`,
     metaKey: item.meta?.key || ""
   });
+  st.queueItem = item;
+  st.rowEl = rowEl;
   toggleInlineTutor(view, rowEl, st, item.meta?.reason || t("tutorLabel"));
 }
 function openWildLapseTutor(view, rowEl, cand, matchedItem) {
@@ -7930,6 +8600,34 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
   head.createSpan({ cls: "cw-tutor-title", text: "Socratic Tutor" });
   const hbtns = head.createSpan({ cls: "cw-tutor-head-btns" });
   const contentBox = drawer.createDiv({ cls: "cw-tutor-body" });
+  const finishTutorAction = async (btnEl, fxKind, mainUndo, msgText, finishQueue = false) => {
+    const rect = btnEl.getBoundingClientRect();
+    let qDone = null;
+    if (finishQueue && st.isTutorQueue && st.queueItem && !st.queueCompleted) {
+      const dr = await toggleTutorDone(p, st.queueItem);
+      if (dr.ok) {
+        qDone = dr;
+        st.queueCompleted = true;
+      }
+    }
+    p.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
+    for (const v of p.views()) v.updateGoal();
+    playTriageFx(view, rect, fxKind);
+    undoNotice(msgText, async () => {
+      let ok = await mainUndo();
+      if (qDone?.undo) {
+        if (await qDone.undo()) st.queueCompleted = false;
+        else ok = false;
+      }
+      if (ok) {
+        p.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", -1));
+        for (const v of p.views()) v.updateGoal();
+      }
+      if (qDone) view.render();
+      return ok;
+    });
+    if (qDone && st.rowEl?.isConnected) exitTriageRow(view, st.rowEl, ".cw-tutor-row");
+  };
   const renderBody = () => {
     contentBox.empty();
     hbtns.empty();
@@ -8004,7 +8702,11 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
         bindInternalLinks(view.app, bubble, st.it.file.path);
         import_obsidian12.MarkdownRenderer.render(view.app, m.content, bubble, st.it.file.path, view);
         if (hasInbox || !st.isTutorQueue) {
-          const saveBtn = bubble.createEl("button", { text: t("tutorSaveDraft"), cls: "cw-btn-quiet cw-tutor-save-btn" });
+          const detected = extractCardFromReply(m.content);
+          const saveBtn = bubble.createEl("button", {
+            text: detected ? `✦ ${t("tutorSaveDraft")}` : t("tutorSaveDraft"),
+            cls: "cw-btn-quiet cw-tutor-save-btn" + (detected ? " is-detected" : "")
+          });
           saveBtn.onclick = () => {
             const old = bubble.querySelector(".cw-tutor-save");
             if (old) {
@@ -8017,25 +8719,49 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
             const src = st.metaSrc || `${st.it.file.path}#L${st.it.line + 1}`;
             const cleanStem = stripBlockId(stripCognitiveMarks(cardText(st.it.text.split("\n")[0] || "")).replace(LIST_PREFIX_RE, "")).trim();
             const snippet = m.content.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 2).join(" ").slice(0, 140);
-            const baseMd = extractCardFromReply(m.content) || `- ${cleanStem} #ct/correction #card
+            const baseMd = detected || `- ${cleanStem} #ct/correction #card
   - ${snippet}`;
-            ta2.value = normalizeLlmDraft(baseMd, { src, key: st.metaKey || "" }, { coolIso: today, reasonLabel: "Tutor" });
+            const draftKey = st.metaKey || deltaKey(`tutor
+${src}
+${baseMd}`);
+            ta2.value = normalizeLlmDraft(baseMd, { src, key: draftKey }, { coolIso: today, reasonLabel: "Tutor" });
+            ta2.focus();
             const sActs = box.createDiv({ cls: "cw-actions" });
             const setBusy = (busy) => sActs.querySelectorAll("button").forEach((b) => {
               if (b.isConnected) b.disabled = busy;
             });
+            let primaryBtn = null;
             if (hasInbox) {
-              const commitBtn = sActs.createEl("button", { text: t("harvestSave"), cls: st.isTutorQueue ? "mod-cta" : "" });
+              const commitBtn = sActs.createEl("button", { text: t("harvestSave") });
               commitBtn.onclick = async () => {
                 setBusy(true);
                 try {
-                  const res = await saveInboxDraft(p, ta2.value, { dateIso: today });
+                  const res = await saveInboxDraft(p, ta2.value, { dateIso: today, key: draftKey });
                   if (!res.ok) {
                     new import_obsidian12.Notice(t(res.reason, { p: res.targetPath || "" }));
                     return;
                   }
                   box.remove();
-                  undoNotice(t("harvestSaved", { p: res.path }), res.undo);
+                  await finishTutorAction(commitBtn, "draft", res.undo, t("harvestSaved", { p: res.path }), true);
+                } finally {
+                  setBusy(false);
+                }
+              };
+              const promBtn = sActs.createEl("button", {
+                text: t(st.isTutorQueue ? "tutorPromoteDone" : "harvestPromoteNow"),
+                cls: st.isTutorQueue ? "mod-cta" : ""
+              });
+              if (st.isTutorQueue) primaryBtn = promBtn;
+              promBtn.onclick = async () => {
+                setBusy(true);
+                try {
+                  const res = await promoteBlockDirect(p, ta2.value, { key: draftKey, src, todayIso: today });
+                  if (!res.ok) {
+                    new import_obsidian12.Notice(t(res.reason, { p: res.targetPath || "" }));
+                    return;
+                  }
+                  box.remove();
+                  await finishTutorAction(promBtn, "promote", res.undo, t("promotedTo", { p: res.targetPath }), true);
                 } finally {
                   setBusy(false);
                 }
@@ -8043,6 +8769,7 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
             }
             if (!st.isTutorQueue) {
               const repBtn = sActs.createEl("button", { text: t("replaceCardBtn"), cls: "mod-cta" });
+              primaryBtn = repBtn;
               repBtn.onclick = async () => {
                 setBusy(true);
                 try {
@@ -8054,16 +8781,17 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
                   }
                   st.onReplace?.(res.text);
                   box.remove();
-                  undoNotice(t("cardReplaced"), async () => {
+                  await finishTutorAction(repBtn, "promote", async () => {
                     const ok = await res.undo();
                     if (ok) st.onReplace?.(prevText);
                     return ok;
-                  });
+                  }, t("cardReplaced"), false);
                 } finally {
                   setBusy(false);
                 }
               };
             }
+            bindDraftKeys(ta2, { onSubmit: () => primaryBtn?.click(), onCancel: () => box.remove() });
           };
         }
       } else {
@@ -8138,6 +8866,7 @@ function toggleInlineTutor(view, cardEl, st, reason, promptOverride = "", { auto
 // src/harvest-view.js
 var REASON_KEY = {
   btw: "reasonBtw",
+  alpha: "reasonAlpha",
   concept: "reasonConcept",
   confuse: "reasonConfuse",
   contrast: "reasonContrast",
@@ -8156,8 +8885,7 @@ var REASON_KEY = {
 var reasonText = (r) => REASON_KEY[r] ? t(REASON_KEY[r]) : r;
 var CT_OPTS = ["#ct/term", "#ct/contrast", "#ct/correction", "#ct/check"];
 function renderInboxSetupCard(view, sec) {
-  const p = view.plugin;
-  const box = sec.createDiv({ cls: "cw-card cw-harvest" });
+  const p = view.plugin, box = sec.createDiv({ cls: "cw-card cw-harvest" });
   box.createDiv({ cls: "cw-text", text: t("inboxSetupMsg") });
   const acts = box.createDiv({ cls: "cw-actions" });
   acts.createEl("button", { text: t("inboxSetupBtn"), cls: "mod-cta" }).onclick = async () => {
@@ -8278,8 +9006,9 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
     if (saveBtn.isConnected) saveBtn.disabled = busy;
     if (promBtn.isConnected) promBtn.disabled = busy;
   };
-  const commit = async (fn, fmtMsg) => {
+  const commit = async (btnEl, fxKind, fn, fmtMsg) => {
     setBusy(true);
+    const rect = btnEl.getBoundingClientRect();
     try {
       const res = await fn();
       if (!res.ok) {
@@ -8287,33 +9016,42 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, fxKind);
       onSaved();
       undoNotice(fmtMsg(res), async () => {
         const ok = await res.undo();
         if (ok) {
           p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
-          if (view.harvestState?.candidates && !view.harvestState.candidates.includes(cand)) {
-            view.harvestState.candidates.unshift(cand);
-          }
+          for (const v of p.views()) v.updateGoal();
+          if (view.harvestState?.candidates && !view.harvestState.candidates.includes(cand)) view.harvestState.candidates.unshift(cand);
         }
         view.render();
         return ok;
       });
-      view.render();
+      exitTriageRow(view, row);
     } finally {
       setBusy(false);
     }
   };
-  saveBtn.onclick = () => commit(() => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
-  promBtn.onclick = () => commit(() => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+  saveBtn.onclick = () => commit(saveBtn, "draft", () => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+  promBtn.onclick = () => commit(promBtn, "promote", () => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+  bindDraftKeys(ta, { onSubmit: () => saveBtn.click(), onCancel: () => {
+    ed.remove();
+    view.select(row);
+  } });
+  ta.focus();
 }
 function renderCandidateRow(view, wrap, cand, todayIso) {
   const p = view.plugin, row = wrap.createDiv({ cls: "cw-harvest-item" + (cand.isBtw ? " is-btw" : "") });
+  row.addEventListener("mousedown", () => view.select(row));
   const meta = row.createDiv({ cls: "cw-triage-meta" });
   if (cand.isBtw) meta.createSpan({ cls: "cw-btw-badge", text: "BTW" });
+  if (cand.alphaHits > 0) meta.createSpan({ cls: "cw-alpha-chip", text: t("reasonAlpha") });
   meta.createSpan({ cls: "cw-score-chip", text: `${cand.tier} · ${cand.score}` });
+  if (cand.suggestedType) meta.createSpan({ cls: "cw-type-badge", text: cand.suggestedType });
   const srcName = cand.source.replace(/^transcript:/, "");
-  const reasonParts = (cand.reasons || []).filter((x) => x !== "btw").slice(0, 2).map(reasonText);
+  const reasonParts = (cand.reasons || []).filter((x) => x !== "btw" && x !== "alpha").slice(0, 2).map(reasonText);
   meta.createSpan({ cls: "cw-meta-sep", text: [srcName, ...reasonParts].filter(Boolean).join(" · ") });
   if (cand.hasCard && cand.existingCardRef) {
     const refBtn = meta.createEl("button", {
@@ -8359,12 +9097,45 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
     if (!view.harvestState?.candidates || view.harvestState.candidates.includes(cand)) return;
     view.harvestState.candidates.splice(Math.max(0, idx), 0, cand);
   };
+  const exitRow = () => exitTriageRow(view, row);
   const acts = row.createDiv({ cls: "cw-actions" });
+  const reasonLabel = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
   const findHit = async () => allCards(await p.poolService.walk()).find((x) => `${x.file.path}#L${x.line + 1}` === cand.existingCardRef) || null;
+  const runQuickCommit = async (btn, fxKind, fn, fmtMsg) => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const rect = btn.getBoundingClientRect();
+    try {
+      const draft = buildTemplateDraft(cand, { coolIso: todayIso, style: "card", typeTag: cand.suggestedType, reasonLabel });
+      const res = await fn(draft);
+      if (!res.ok) {
+        new import_obsidian13.Notice(t(res.reason, { p: res.targetPath || "" }));
+        return;
+      }
+      const idx = dropCand();
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, fxKind);
+      undoNotice(fmtMsg(res), async () => {
+        const ok = await res.undo();
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          for (const v of p.views()) v.updateGoal();
+          restoreCand(idx);
+        }
+        view.render();
+        return ok;
+      });
+      exitRow();
+    } finally {
+      if (btn.isConnected) btn.disabled = false;
+    }
+  };
   if (cand.hasCard && cand.existingCardRef) {
-    acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta" }).onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
+    const revBtn = acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta", attr: { "data-action": "promote" } });
+    revBtn.onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
     if (p.scheduler.isLocal()) {
-      const nb = acts.createEl("button", { text: t("nudgeDueBtn") });
+      const nb = acts.createEl("button", { text: t("nudgeDueBtn"), attr: { "data-action": "defer" } });
       nb.onclick = async () => {
         const hit = await findHit();
         if (!hit) {
@@ -8383,45 +9154,56 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
         });
       };
     }
+  } else {
+    const qBtn = acts.createEl("button", { text: t("harvestQuickInbox"), cls: "mod-cta", attr: { "data-action": "promote" } });
+    qBtn.onclick = () => runQuickCommit(qBtn, "draft", (d) => saveInboxDraft(p, d, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+    if (cand.answer) {
+      const pBtn = acts.createEl("button", { text: t("harvestPromoteNow"), attr: { "data-action": "promoteNow" } });
+      pBtn.onclick = () => runQuickCommit(pBtn, "promote", (d) => promoteBlockDirect(p, d, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+    }
   }
-  acts.createEl("button", { text: t("harvestDraft"), cls: cand.hasCard ? "" : "mod-cta" }).onclick = () => {
+  acts.createEl("button", { text: t("harvestDraft"), cls: "cw-btn-quiet", attr: { "data-action": "edit" } }).onclick = () => {
     if (row.querySelector(".cw-draft-ed")) {
       row.querySelector(".cw-draft-ed").remove();
       return;
     }
     renderDraftEditor(view, row, cand, todayIso, () => dropCand());
   };
-  const tutorBtn = acts.createEl("button", { text: t("toTutor") });
+  const tutorBtn = acts.createEl("button", { text: t("toTutor"), attr: { "data-action": "tutor" } });
   tutorBtn.onclick = async () => {
     tutorBtn.disabled = true;
+    const rect = tutorBtn.getBoundingClientRect();
     try {
-      const base = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
-      const reasonLabel = cand.hasCard ? [t("wildLapseReason"), base].filter(Boolean).join(" · ") : base;
+      const rLabel = cand.hasCard ? [t("wildLapseReason"), reasonLabel].filter(Boolean).join(" · ") : reasonLabel;
       const cSend = cand.hasCard && cand.existingCardRef ? { ...cand, src: cand.existingCardRef } : cand;
-      const res = await saveTutorCandidate(p, cSend, todayIso, reasonLabel);
+      const res = await saveTutorCandidate(p, cSend, todayIso, rLabel);
       if (!res.ok) {
         new import_obsidian13.Notice(t(res.reason));
         return;
       }
       const idx = dropCand();
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, "draft");
       undoNotice(t("movedTutorMsg"), async () => {
         const ok = await res.undo();
         if (ok) {
           p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          for (const v of p.views()) v.updateGoal();
           restoreCand(idx);
         }
         view.render();
         return ok;
       });
-      view.render();
+      exitRow();
     } finally {
       if (tutorBtn.isConnected) tutorBtn.disabled = false;
     }
   };
-  const disBtn = acts.createEl("button", { text: t("dismiss"), cls: "cw-btn-quiet" });
+  const disBtn = acts.createEl("button", { text: t("dismiss"), cls: "cw-btn-quiet", attr: { "data-action": "dismiss" } });
   disBtn.onclick = async () => {
     disBtn.disabled = true;
+    const rect = disBtn.getBoundingClientRect();
     try {
       const res = await dismissCandidate(p, cand, todayIso);
       if (!res.ok) {
@@ -8430,16 +9212,19 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
       }
       const idx = dropCand();
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, "dismiss");
       undoNotice(t("harvestDismissed"), async () => {
         const ok = await res.undo();
         if (ok) {
           p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          for (const v of p.views()) v.updateGoal();
           restoreCand(idx);
         }
         view.render();
         return ok;
       });
-      view.render();
+      exitRow();
     } finally {
       if (disBtn.isConnected) disBtn.disabled = false;
     }
@@ -8536,91 +9321,8 @@ function renderHarvestPanel(view, sec, todayIso) {
 
 // src/triage-view.js
 var import_obsidian14 = require("obsidian");
-async function queueWalkCard(view, it, reason) {
-  const p = view.plugin;
-  const res = await queueTutorItem(p, { text: it.text, src: `${it.file.path}#L${it.line + 1}`, reason, todayIso: p.tracker.businessDay() });
-  if (!res.ok) {
-    new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
-    return false;
-  }
-  p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
-  undoNotice(t("queuedTutorMsg"), async () => {
-    const ok = await res.undo();
-    if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
-    return ok;
-  });
-  return true;
-}
-function renderLeechBar(view, cardEl, st, onUncard) {
-  cardEl.querySelector(".cw-leech")?.remove();
-  const p = view.plugin, lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
-  const lapses = Number(st.card?.lapses) || 0;
-  if (!st.revealed || st.answered || !lt || lapses < lt) return;
-  const bar = cardEl.createDiv({ cls: "cw-leech" });
-  bar.createSpan({ cls: "cw-leech-msg", text: t(p.isPlayMode() ? "leechPlayMsg" : "leechMsg", { n: lapses }) });
-  const btns = bar.createSpan({ cls: "cw-leech-btns" });
-  btns.createEl("button", { text: t("copyTutor") }).onclick = async (evt) => {
-    evt.stopPropagation();
-    const r = evt.currentTarget.getBoundingClientRect();
-    if (await copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) {
-      tryResolveLeech(view, cardEl, st, r);
-    }
-  };
-  if (getTutorDelegator(p)) {
-    btns.createEl("button", { text: t("dispatchTutor") }).onclick = async (evt) => {
-      evt.stopPropagation();
-      const r = evt.currentTarget.getBoundingClientRect();
-      if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) {
-        tryResolveLeech(view, cardEl, st, r);
-      }
-    };
-  }
-  if (trimSlashes(p.settings.inboxFolder || "")) {
-    btns.createEl("button", { text: t("queueTutorShort") }).onclick = async (evt) => {
-      evt.stopPropagation();
-      const r = evt.currentTarget.getBoundingClientRect();
-      if (await queueWalkCard(view, st.it, t("leechMsg", { n: lapses }))) tryResolveLeech(view, cardEl, st, r);
-    };
-  }
-  if (p.scheduler.canSuspendCard && st.card?.cardId) {
-    btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
-      evt.stopPropagation();
-      const r = evt.currentTarget.getBoundingClientRect();
-      try {
-        const res = await p.scheduler.suspendCard(st.card.cardId);
-        if (!p.scheduler.isLocal()) p.sync.snapSoon();
-        p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
-        tryResolveLeech(view, cardEl, st, r);
-        for (const v of p.views()) v.updateGoal();
-        undoNotice(t("suspendedOne"), async () => {
-          const ok = await res.undo();
-          if (ok) {
-            p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1));
-            for (const v of p.views()) v.updateGoal();
-          }
-          return ok;
-        });
-        st.done?.();
-      } catch (e) {
-        new import_obsidian14.Notice(t("notRecorded", { e: e.message || e }));
-      }
-    };
-  }
-  btns.createEl("button", { text: t("uncardShort") }).onclick = (evt) => {
-    evt.stopPropagation();
-    onUncard();
-  };
-}
-function renderSrcLink(view, wrap, item) {
-  const src = item.meta?.src;
-  if (!src) return;
-  const a = wrap.createEl("button", { cls: "cw-src-link", text: formatSrcLabel(src), attr: { "aria-label": src, title: src } });
-  a.onclick = (evt) => {
-    evt.stopPropagation();
-    openMetaSrc(view.app, src, item.file, item.line, evt);
-  };
-}
 var BTW_REASON_RE = /\bbtw\b|\/btw/i;
+var INBOX_LIVE_SEL = ".cw-harvest-item, .cw-triage-card";
 var withBusy = (btn, fn) => async (evt) => {
   if (btn.disabled) return;
   btn.disabled = true;
@@ -8632,6 +9334,7 @@ var withBusy = (btn, fn) => async (evt) => {
 };
 function renderInboxCard(view, box, d, todayIso, opts = {}) {
   const p = view.plugin, card = box.createDiv({ cls: "cw-card cw-triage-card" });
+  card.addEventListener("mousedown", () => view.select(card));
   const meta = card.createDiv({ cls: "cw-triage-meta" });
   if (view._mergeMode) {
     const ids = view._mergeDraftIds || (view._mergeDraftIds = /* @__PURE__ */ new Set()), uid = `${d.file.path}#L${d.line}`;
@@ -8656,45 +9359,58 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   renderSrcLink(view, card, d);
   const wrapUndo = (res, msg, field = "inboxActed", delta = 1) => undoNotice(msg, async () => {
     const ok = await res.undo();
-    if (ok && field) p.recordDayPlay((dp) => recordDayCount(dp, field, -delta));
+    if (ok && field) {
+      p.recordDayPlay((dp) => recordDayCount(dp, field, -delta));
+      for (const v of p.views()) v.updateGoal();
+    }
     view.render();
     return ok;
   });
+  const exitCard = () => exitTriageRow(view, card, INBOX_LIVE_SEL);
   const actions = card.createDiv({ cls: "cw-actions cw-triage-actions" });
-  const bProm = actions.createEl("button", { text: t("promote"), cls: "mod-cta" });
+  const bProm = actions.createEl("button", { text: t("promote"), cls: "mod-cta", attr: { "data-action": "promote" } });
   bProm.onclick = withBusy(bProm, async () => {
+    const rect = bProm.getBoundingClientRect();
     const res = await promoteDraft(p, d, todayIso);
     if (!res.ok) {
       new import_obsidian14.Notice(t(res.reason, { p: res.targetPath || "" }));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    for (const v of p.views()) v.updateGoal();
+    playTriageFx(view, rect, "promote");
     wrapUndo(res, t("promotedTo", { p: res.targetPath }));
-    view.render();
+    exitCard();
   });
-  const bDis = actions.createEl("button", { text: t("dismiss") });
+  const bDis = actions.createEl("button", { text: t("dismiss"), attr: { "data-action": "dismiss" } });
   bDis.onclick = withBusy(bDis, async () => {
+    const rect = bDis.getBoundingClientRect();
     const res = await dismissDraft(p, d, todayIso);
     if (!res.ok) {
       new import_obsidian14.Notice(t(res.reason));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    for (const v of p.views()) v.updateGoal();
+    playTriageFx(view, rect, "dismiss");
     wrapUndo(res, t("dismissedMsg"));
-    view.render();
+    exitCard();
   });
-  const bTut = actions.createEl("button", { text: t("toTutor") });
+  const bTut = actions.createEl("button", { text: t("toTutor"), attr: { "data-action": "tutor" } });
   bTut.onclick = withBusy(bTut, async () => {
+    const rect = bTut.getBoundingClientRect();
     const res = await moveDraftToTutor(p, d);
     if (!res.ok) {
       new import_obsidian14.Notice(t(res.reason));
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    for (const v of p.views()) v.updateGoal();
+    playTriageFx(view, rect, "draft");
     wrapUndo(res, t("movedTutorMsg"));
-    view.render();
+    exitCard();
   });
-  const bDef = actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet" });
+  const bDef = actions.createEl("button", { text: t("defer1d"), cls: "cw-btn-quiet", attr: { "data-action": "defer" } });
   bDef.onclick = withBusy(bDef, async () => {
     const res = await deferDraft(p, d, todayIso);
     if (!res.ok) {
@@ -8702,10 +9418,11 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
       return;
     }
     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    for (const v of p.views()) v.updateGoal();
     wrapUndo(res, t("deferredTo", { d: res.cool }));
-    view.render();
+    exitCard();
   });
-  actions.createEl("button", { text: t("editDraftBtn"), cls: "cw-btn-quiet" }).onclick = () => {
+  actions.createEl("button", { text: t("editDraftBtn"), cls: "cw-btn-quiet", attr: { "data-action": "edit" } }).onclick = () => {
     const old = card.querySelector(".cw-draft-ed");
     if (old) {
       old.remove();
@@ -8714,6 +9431,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
     const ed = card.createDiv({ cls: "cw-draft-ed" });
     const ta = ed.createEl("textarea", { attr: { rows: 4 } });
     ta.value = d.text;
+    ta.focus();
     const eActs = ed.createDiv({ cls: "cw-actions" });
     const bSave = eActs.createEl("button", { text: t("saveDraftBtn") });
     const bSaveProm = eActs.createEl("button", { text: t("saveAndPromote"), cls: "mod-cta" });
@@ -8741,6 +9459,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
     };
     bSaveProm.onclick = async () => {
       setBusy(true);
+      const rect = bSaveProm.getBoundingClientRect();
       try {
         const edRes = await editDraft(p, d, ta.value);
         if (!edRes.ok) {
@@ -8755,17 +9474,23 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
           return;
         }
         p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+        for (const v of p.views()) v.updateGoal();
+        playTriageFx(view, rect, "promote");
         wrapUndo({
           undo: async () => {
             if (!await promRes.undo()) return false;
             return edRes.unchanged ? true : edRes.undo();
           }
         }, t("promotedTo", { p: promRes.targetPath }));
-        view.render();
+        exitCard();
       } finally {
         if (ed.isConnected) setBusy(false);
       }
     };
+    bindDraftKeys(ta, { onSubmit: () => bSaveProm.click(), onCancel: () => {
+      ed.remove();
+      view.select(card);
+    } });
   };
   card.addEventListener("contextmenu", (evt) => {
     evt.preventDefault();
@@ -8778,6 +9503,7 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
       wrapUndo(res, t("keptPlainMsg"));
       view.render();
     }));
@@ -8786,13 +9512,27 @@ function renderInboxCard(view, box, d, todayIso, opts = {}) {
   });
 }
 function renderInboxTab(view, sec, pool, todayIso) {
+  const p = view.plugin;
+  if (!view.harvestState && !view.harvestBusy && view._autoHarvestDay !== todayIso) {
+    view._autoHarvestDay = todayIso;
+    if (p._deltaPulse?.day === todayIso && p._deltaPulse.result) {
+      view.harvestState = p._deltaPulse.result;
+      view.harvestOpen = p._deltaPulse.count > 0;
+    } else {
+      setTimeout(() => {
+        if (view.activeMode === "inbox" && !view.harvestState && !view.harvestBusy) runHarvestNow(view, 1);
+      }, 0);
+    }
+  }
   renderHarvestPanel(view, sec, todayIso);
   renderInboxQuickAdd(view, sec, todayIso);
-  renderInboxBudgetBar(view, sec, todayIso);
   const drafts = pool.inbox || [];
+  const hasHarvestItems = !!(view.harvestOpen !== false && view.harvestState?.candidates?.length);
+  renderInboxBudgetBar(view, sec, todayIso, drafts.length > 0 || hasHarvestItems);
   renderMergePanel(view, sec, drafts, todayIso);
   if (!drafts.length) {
     sec.createDiv({ cls: "cw-hint", text: t("inboxEmpty") });
+    restoreTriageSelection(view, sec, INBOX_LIVE_SEL);
     return;
   }
   const ready = [], cooling = [], stale = [];
@@ -8805,6 +9545,7 @@ function renderInboxTab(view, sec, pool, todayIso) {
   const isBtwDraft = (d) => BTW_REASON_RE.test(String(d.meta?.reason || "")) ? 1 : 0;
   ready.sort((a, b) => String(b.dateIso || "").localeCompare(String(a.dateIso || "")) || isBtwDraft(b) - isBtwDraft(a));
   for (const d of ready) renderInboxCard(view, sec, d, todayIso);
+  restoreTriageSelection(view, sec, INBOX_LIVE_SEL);
   if (cooling.length) {
     const det = sec.createEl("details", { cls: "cw-triage-details" });
     det.createEl("summary", { text: t("coolingH", { n: cooling.length }) });
@@ -8817,12 +9558,17 @@ function renderInboxTab(view, sec, pool, todayIso) {
     disAll.onclick = withBusy(disAll, async (evt) => {
       evt.preventDefault();
       evt.stopPropagation();
-      const res = await dismissMany(view.plugin, stale, todayIso);
+      const res = await dismissMany(p, stale, todayIso);
       if (!res.ok) return;
-      view.plugin.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", res.count || 0));
+      p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", res.count || 0));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, disAll, "dismiss");
       undoNotice(t("dismissedManyMsg", { n: res.count }), async () => {
         const ok = await res.undo();
-        if (ok) view.plugin.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -(res.count || 0)));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -(res.count || 0)));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
@@ -8853,10 +9599,14 @@ function renderTutorTab(view, sec, pool, todayIso) {
         return;
       }
       p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+      for (const v of p.views()) v.updateGoal();
       p._pendingTutorSummary = res.summary;
       undoNotice(t("queuedTutorMsg"), async () => {
         const ok = await res.undo();
-        if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
@@ -8880,9 +9630,11 @@ function renderTutorTab(view, sec, pool, todayIso) {
     sec.createDiv({ cls: "cw-hint", text: t("tutorEmpty") });
     return;
   }
+  if (!p.mobile) sec.createDiv({ cls: "cw-hint cw-inbox-keys cw-tutor-keys", text: t("tutorKeysHint") });
   const wantOpen = p._pendingTutorSummary;
   for (const it of items) {
     const row = sec.createDiv({ cls: "cw-card cw-tutor-row" });
+    row.addEventListener("mousedown", () => view.select(row));
     row.createDiv({ cls: "cw-text", text: it.summary });
     const meta = row.createDiv({ cls: "cw-triage-meta" });
     meta.createSpan({ text: it.file.basename });
@@ -8895,97 +9647,74 @@ function renderTutorTab(view, sec, pool, todayIso) {
       text: it.summary,
       reason: it.meta?.reason || t("tutorLabel")
     });
-    actions.createEl("button", { text: t("tutorChat"), cls: "mod-cta" }).onclick = () => openTutorQueueChat(view, row, it);
+    actions.createEl("button", { text: t("tutorChat"), cls: "mod-cta", attr: { "data-action": "chat" } }).onclick = () => openTutorQueueChat(view, row, it);
     actions.createEl("button", { text: t("copyTutor") }).onclick = () => copyTutorPrompt(prompt);
-    if (getTutorDelegator(view.plugin)) {
-      actions.createEl("button", { text: t("dispatchTutor") }).onclick = () => dispatchToTutor(view, it, prompt);
-    }
-    const bDone = actions.createEl("button", { text: t("tutorDone") });
+    if (getTutorDelegator(p)) actions.createEl("button", { text: t("dispatchTutor") }).onclick = () => dispatchToTutor(view, it, prompt);
+    const bDone = actions.createEl("button", { text: t("tutorDone"), attr: { "data-action": "done" } });
     bDone.onclick = withBusy(bDone, async () => {
-      const res = await toggleTutorDone(view.plugin, it);
+      const rect = bDone.getBoundingClientRect();
+      const res = await toggleTutorDone(p, it);
       if (!res.ok) {
         new import_obsidian14.Notice(t(res.reason));
         return;
       }
-      view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
+      p.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", 1));
+      for (const v of p.views()) v.updateGoal();
+      playTriageFx(view, rect, "promote");
       undoNotice(t("tutorDoneMsg"), async () => {
         const ok = await res.undo();
-        if (ok) view.plugin.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", -1));
+        if (ok) {
+          p.recordDayPlay((dp) => recordDayCount(dp, "tutorActed", -1));
+          for (const v of p.views()) v.updateGoal();
+        }
         view.render();
         return ok;
       });
-      view.render();
+      exitTriageRow(view, row, ".cw-tutor-row");
     });
     if (wantOpen && it.summary === wantOpen) {
       p._pendingTutorSummary = "";
+      view.select(row);
       openTutorQueueChat(view, row, it);
     }
   }
+  restoreTriageSelection(view, sec, ".cw-tutor-row");
 }
-function renderWalkTabs(view, title, { mode, subj, hasLang, inboxOn, pool, todayBiz }) {
+function renderWalkTabs(view, title, { mode, subj, hasLang, inboxOn, pool, todayBiz, beforeEl = null }) {
   if (!hasLang && !inboxOn) return;
-  const p = view.plugin, tabs = title.createSpan({ cls: "cw-tabs" });
+  const p = view.plugin, tabs = title.createSpan({ cls: "cw-tabs cw-mode-tabs" });
+  if (beforeEl?.parentElement === title) title.insertBefore(tabs, beforeEl);
   const readyCount = (pool.inbox || []).filter((d) => (!d.meta?.cool || d.meta.cool <= todayBiz) && diffIsoDays(d.dateIso, todayBiz) <= INBOX_STALE_DAYS).length;
   const tutorCount = (pool.tutor || []).length;
-  const mk = (label, active, m, badge) => {
+  const pulse = p._deltaPulse?.day === todayBiz ? p._deltaPulse : null;
+  const fmtInboxBadge = (pl) => {
+    const base = readyCount ? readyCount > INBOX_BADGE_CAP ? `${INBOX_BADGE_CAP}+` : String(readyCount) : "";
+    return pl?.highCount > 0 ? base ? `${base}✦` : `✦${pl.highCount}` : base;
+  };
+  const mk = (label, active, m, badge, isPulse = false) => {
     const b = tabs.createEl("button", { text: label, cls: active ? "is-active" : "" });
-    if (badge) b.createSpan({ cls: "cw-badge-cap", text: badge });
+    if (badge) b.createSpan({ cls: "cw-badge-cap" + (isPulse ? " is-pulse" : ""), text: badge });
     b.onclick = () => {
+      view._wantSelectIdx = null;
       p.local.walkMode = m;
       p.saveLocal();
       view.render();
     };
+    return b;
   };
   mk(t("tabMain"), mode === "main" || !!subj, "main");
   if (hasLang) mk(t("tabLang"), mode === "lang", "lang");
   if (inboxOn) {
-    mk(t("tabInbox"), mode === "inbox", "inbox", readyCount ? readyCount > INBOX_BADGE_CAP ? `${INBOX_BADGE_CAP}+` : String(readyCount) : "");
+    const inbBtn = mk(t("tabInbox"), mode === "inbox", "inbox", fmtInboxBadge(pulse), !!(pulse?.highCount > 0));
+    if (!pulse && !p._deltaPulsePromise) {
+      peekDeltaPulse(p).then((pl) => {
+        if (!inbBtn.isConnected || !pl?.highCount) return;
+        inbBtn.querySelector(".cw-badge-cap")?.remove();
+        inbBtn.createSpan({ cls: "cw-badge-cap is-pulse", text: fmtInboxBadge(pl) });
+      });
+    }
     mk(t("tabTutor"), mode === "tutor", "tutor", tutorCount ? String(tutorCount) : "");
   }
-}
-function renderPacingSlot(view, sec, pool, stale) {
-  const p = view.plugin, slot = sec.createDiv();
-  p.scheduler.recentAddedCount(pool).then((cnt) => {
-    if (stale() || !slot.isConnected || cnt == null) return;
-    const goal = p.tracker.goalTarget();
-    if (cnt / 14 * 8 > goal) slot.createDiv({ cls: "cw-pacing-hint", text: t("pacingHint", { c: cnt, g: goal }) });
-  });
-}
-function renderSubjectChips(view, sec, { subs, mode, paused, pool, since, canDraw }) {
-  const p = view.plugin, inRange = allCards(pool).filter((it) => !it.lang && it.at >= since && canDraw(it));
-  const count = {};
-  let activeTotal = 0;
-  for (const it of inRange) {
-    const k = p.subjects.of(it);
-    count[k] = (count[k] || 0) + 1;
-    if (!paused.has(k)) activeTotal++;
-  }
-  const chips = [{ val: "main", label: t("all"), count: activeTotal, active: mode === "main", paused: false }];
-  for (const name of [...subs.map((x) => x.name), t("other")]) {
-    const m = "s:" + name, k = count[name] || 0;
-    if (k || m === mode) chips.push({ val: m, label: name, count: k, active: m === mode, paused: paused.has(name) });
-  }
-  renderChipRow(sec, "cw-subjects", chips, (m) => {
-    p.local.walkMode = m;
-    p.saveLocal();
-    view.render();
-  });
-}
-function renderTypeChips(view, sec, { typeRules, typeFilter, pool, since, subj, canDraw }) {
-  if (!typeRules.length) return;
-  const p = view.plugin, list = allCards(pool).filter((it) => !it.lang && it.at >= since && (!subj || p.subjects.of(it) === subj) && canDraw(it));
-  const counts = {};
-  for (const it of list) if (it.type) counts[it.type] = (counts[it.type] || 0) + 1;
-  const chips = [{ val: "", label: t("all"), count: list.length, active: typeFilter === "", paused: false }];
-  for (const r of typeRules) {
-    const k = counts[r.name] || 0;
-    if (k || typeFilter === r.name) chips.push({ val: r.name, label: r.name, count: k, active: typeFilter === r.name, paused: false });
-  }
-  renderChipRow(sec, "cw-subjects cw-types", chips, (val) => {
-    p.local.walkType = val;
-    p.saveLocal();
-    view.render();
-  });
 }
 function showWalkCardMenu(view, evt, it, st, onUncard, cardEl, opts = {}) {
   evt.preventDefault();
@@ -9005,15 +9734,8 @@ function showWalkCardMenu(view, evt, it, st, onUncard, cardEl, opts = {}) {
     }));
   }
   if (hasInbox) {
-    menu.addItem((i) => i.setTitle(t("markHelped")).setIcon("sparkles").onClick(async () => {
-      const res = await logHelpedCard(p, it, p.tracker.businessDay());
-      if (!res.ok) return;
-      opts.onHelped?.();
-      undoNotice(t("markedHelpedMsg"), async () => {
-        const ok = await res.undo();
-        if (ok) opts.onHelped?.();
-        return ok;
-      });
+    menu.addItem((i) => i.setTitle(t("markHelped")).setIcon("sparkles").onClick(() => {
+      triggerMarkHelped(view, it, cardEl, cardEl, { badgeEl: opts.helpedBadge, onChanged: opts.onHelped });
     }));
     menu.addItem((i) => i.setTitle(t("mergeAddCard")).setIcon("layers").onClick(() => addToMergeBasket(view, it)));
     menu.addItem((i) => i.setTitle(t("queueTutor")).setIcon("list-plus").onClick(() => queueWalkCard(view, it, t("tutorManual"))));
@@ -9137,7 +9859,7 @@ function attachFocusSwipe(view, cardEl, st) {
     const p = view.plugin;
     if (!cardEl.hasClass("is-focus") || st.answered || !isSwipeEnabled(p.settings.swipeGesture, p.mobile)) return;
     if (evt.pointerType === "mouse" && evt.button !== 0 || evt.shiftKey) return;
-    if (evt.target instanceof HTMLElement && evt.target.closest(IGNORE_SEL)) return;
+    if (typeof evt.target?.closest === "function" && evt.target.closest(IGNORE_SEL)) return;
     tr = { id: evt.pointerId, x0: evt.clientX, y0: evt.clientY, dx: 0, dy: 0, axis: "", moved: false, locked: false, ready: false, type: evt.pointerType };
   });
   cardEl.addEventListener("pointermove", (evt) => {
@@ -9242,13 +9964,22 @@ function renderWalkCard(view, parent, it, depth) {
   if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
   const helpedBadge = metaEl.createSpan({ cls: "cw-helped-badge" });
   helpedBadge.setCssStyles({ display: "none" });
+  let helpedCnt = 0;
+  const paintStarBtns = () => {
+    for (const sb of c.querySelectorAll(".cw-star-btn")) {
+      sb.setText(helpedCnt > 0 ? `★ ${helpedCnt}` : "★");
+      sb.toggleClass("is-lit", helpedCnt > 0);
+    }
+  };
   const refreshHelped = () => readHelpedCount(p, it).then((cnt) => {
+    helpedCnt = cnt;
     if (!helpedBadge.isConnected) return;
     helpedBadge.setCssStyles({ display: cnt > 0 ? "" : "none" });
     if (cnt > 0) {
       helpedBadge.setText(`★ ${cnt}`);
       helpedBadge.setAttr("aria-label", t("helpedBadgeTip", { n: cnt }));
     }
+    paintStarBtns();
   });
   refreshHelped();
   const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
@@ -9272,6 +10003,24 @@ function renderWalkCard(view, parent, it, depth) {
     tb.onclick = (evt) => {
       evt.stopPropagation();
       openCardTutor(view, c, st, tb);
+    };
+  };
+  const makeStarBtn = (target) => {
+    if (!trimSlashes(p.settings.inboxFolder || "")) return;
+    const sb = target.createEl("button", {
+      text: helpedCnt > 0 ? `★ ${helpedCnt}` : "★",
+      cls: "cw-star-btn cw-btn-quiet" + (helpedCnt > 0 ? " is-lit" : ""),
+      attr: { "aria-label": t("starShortTip") }
+    });
+    sb.onclick = async (evt) => {
+      evt.stopPropagation();
+      if (sb.disabled) return;
+      sb.disabled = true;
+      try {
+        await triggerMarkHelped(view, it, c, sb, { badgeEl: helpedBadge, onChanged: refreshHelped });
+      } finally {
+        if (sb.isConnected) sb.disabled = false;
+      }
     };
   };
   const lateOf = () => view.lastLate?.get(p.scheduler.noteKey(it)) || 0;
@@ -9325,6 +10074,14 @@ function renderWalkCard(view, parent, it, depth) {
       paint();
     };
   };
+  const cycleCrumb = () => {
+    if (!it.ctx?.length) return false;
+    st.level = st.level == null ? it.ctx.length - 1 : st.level > 0 ? st.level - 1 : null;
+    if (st.level != null) p.recordDayPlay((dp) => recordDayCount(dp, "ctxExpanded", 1));
+    crumbs();
+    paint();
+    return true;
+  };
   crumbs();
   paint();
   st.onReplace = (nextText) => {
@@ -9337,16 +10094,18 @@ function renderWalkCard(view, parent, it, depth) {
   };
   if (prev) {
     c.cwState = { st, refill: () => {
-    }, refreshMode: refreshFrames };
+    }, refreshMode: refreshFrames, cycleCrumb };
     refreshFrames();
     const foot = c.createDiv({ cls: "cw-prev-foot" });
     foot.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
-    makeTutorBtn(foot);
+    const fBtns = foot.createSpan({ cls: "cw-prev-btns" });
+    makeStarBtn(fBtns);
+    makeTutorBtn(fBtns);
     c.addEventListener("mousedown", () => view.select(c));
     c.onclick = (evt) => {
       if (import_obsidian15.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
     };
-    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped }));
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped, helpedBadge }));
     return c;
   }
   const packNow = () => p.isPlayMode() ? normalizeFxPack(p.settings.fxPack) : "classic";
@@ -9404,9 +10163,7 @@ function renderWalkCard(view, parent, it, depth) {
       for (const v of p.views()) v.updateGoal();
       if (p.settings.fxAnim) {
         const target = view.goalEl?.querySelector(".cw-trail-walker, .cw-trail-lamp, .cw-goal-text");
-        if (target?.isConnected) {
-          FX.sparkTo(rect, target.getBoundingClientRect(), { color: "#e5a93c", gold: true, onArrive: () => FX.hopWalker(view.goalEl) });
-        }
+        if (target?.isConnected) FX.sparkTo(rect, target.getBoundingClientRect(), { color: "#e5a93c", gold: true, onArrive: () => FX.hopWalker(view.goalEl) });
       }
       flashCardSweep(c);
       undoNotice(t("burnedOne"), async () => {
@@ -9424,7 +10181,6 @@ function renderWalkCard(view, parent, it, depth) {
       new import_obsidian15.Notice(t("notRecorded", { e: e.message || e }));
     }
   };
-  const appendTutorBtn = () => makeTutorBtn(row);
   const syncScenarioBtn = () => {
     if (st.answered || !st.card || stageOf(st.card.interval, st.card.queue ?? 2).id < 2 || Number(st.card.interval) < MATURE_SCENARIO_MIN_DAYS || row.querySelector(".cw-scenario-btn")) return;
     const sb = row.createEl("button", { text: t("scenarioBtn"), cls: "cw-scenario-btn cw-btn-quiet", attr: { "aria-label": t("scenarioTip") } });
@@ -9451,8 +10207,9 @@ function renderWalkCard(view, parent, it, depth) {
         doBurn(bb);
       };
     }
-    appendTutorBtn();
+    makeTutorBtn(row);
     syncScenarioBtn();
+    makeStarBtn(row);
     const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
     ub.onclick = (evt) => {
       evt.stopPropagation();
@@ -9461,6 +10218,7 @@ function renderWalkCard(view, parent, it, depth) {
     renderLeechBar(view, c, st, doUncard);
   };
   const reveal = () => {
+    if (st.revealed) return;
     st.revealed = true;
     paint();
     if (p.settings.fxSound) FX.reveal(fxVol(p.settings), packNow());
@@ -9470,11 +10228,14 @@ function renderWalkCard(view, parent, it, depth) {
     if (p.isPlayMode() && p.settings.fxAnim) FX.cardReveal(c, body, row);
   };
   if (hiddenOf(null, false) !== full) {
-    row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => {
+    const rb = row.createEl("button", { cls: "cw-reveal" });
+    rb.createSpan({ text: t("reveal") });
+    if (!p.mobile) rb.createEl("kbd", { cls: "cw-kbd", text: "␣" });
+    rb.onclick = (evt) => {
       evt.stopPropagation();
       reveal();
     };
-    appendTutorBtn();
+    makeTutorBtn(row);
   } else syncButtons();
   const refill = async () => {
     if (!statusEl || st.answered) return;
@@ -9506,27 +10267,38 @@ function renderWalkCard(view, parent, it, depth) {
     syncButtons();
     syncScenarioBtn();
   };
-  const refreshMode = () => {
+  c.cwState = { st, refill, refreshMode: () => {
     refreshFrames();
     syncButtons();
-  };
-  c.cwState = { st, refill, refreshMode };
+  }, cycleCrumb };
   refreshFrames();
   if (statusEl) refill();
   attachFocusSwipe(view, c, st);
-  c.addEventListener("mousedown", () => view.select(c));
+  let downPt = null;
+  c.addEventListener("mousedown", (evt) => {
+    downPt = { x: evt.clientX, y: evt.clientY };
+    view.select(c);
+  });
   c.onclick = (evt) => {
-    if (import_obsidian15.Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt);
+    if (import_obsidian15.Keymap.isModEvent(evt)) {
+      openAt(view.app, it.file, it.line, evt);
+      return;
+    }
+    if (st.revealed || st.answered || view.focus.focused && c.hasClass("is-swiping")) return;
+    if (typeof evt.target?.closest === "function" && evt.target.closest("a, button, input, textarea, select, .cw-crumbs, .cw-tutor-drawer")) return;
+    const moved = downPt ? Math.hypot(evt.clientX - downPt.x, evt.clientY - downPt.y) : 0;
+    if (moved < 6 && window.getSelection?.()?.isCollapsed !== false) reveal();
   };
-  c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped }));
+  c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped, helpedBadge }));
   return c;
 }
 function answerButtons(view, row, el, st, cardEl) {
-  const p = view.plugin;
-  const eases = p.settings.simpleRating ? [1, 3] : [1, 2, 3, 4];
+  const p = view.plugin, eases = p.settings.simpleRating ? [1, 3] : [1, 2, 3, 4];
   for (const ease of eases) {
     const b = row.createEl("button", { cls: `cw-ease is-${ease}` });
-    b.createSpan({ text: p.settings.simpleRating ? t(ease === 1 ? "simpleAgain" : "simpleGood") : t("ease" + ease) });
+    const top = b.createSpan({ cls: "cw-ease-top" });
+    top.createSpan({ text: p.settings.simpleRating ? t(ease === 1 ? "simpleAgain" : "simpleGood") : t("ease" + ease) });
+    if (!p.mobile) top.createEl("kbd", { cls: "cw-kbd", text: ease === 3 && p.settings.simpleRating ? "␣" : String(ease) });
     const ivlHint = st.card?._preview?.[ease];
     if (ivlHint) b.createSpan({ cls: "cw-ease-ivl", text: ivlHint });
     b.onclick = async (evt) => {
@@ -9566,37 +10338,17 @@ function answerButtons(view, row, el, st, cardEl) {
         if (trackPlay) {
           const subj = !st.it.lang && p.subjects.list().length ? p.subjects.of(st.it) : "";
           const title = plain(cardMd(st.it.text).split("\n")[0]);
-          const ansInfo = {
-            rescued,
-            majorMilestone: !!stageHit?.major,
-            subject: subj,
-            prevIvl: effPrev,
-            at: st.it.at || 0,
-            lateTier,
-            title,
-            path: st.it.file.path,
-            line: st.it.line
-          };
+          const ansInfo = { rescued, majorMilestone: !!stageHit?.major, subject: subj, prevIvl: effPrev, at: st.it.at || 0, lateTier, title, path: st.it.file.path, line: st.it.line };
           recordSessionAnswer(view.recap, { ms: st.ms || 0, ...ansInfo });
-          p.recordDayPlay((dp) => recordDayAnswer(dp, {
-            ...ansInfo,
-            focused: !!view.focus.focused,
-            reunion: effPrev != null && Number(effPrev) >= 30 || lateTier >= 2
-          }));
+          p.recordDayPlay((dp) => recordDayAnswer(dp, { ...ansInfo, focused: !!view.focus.focused, reunion: effPrev != null && Number(effPrev) >= 30 || lateTier >= 2 }));
         }
         const vol = fxVol(p.settings), good = ease >= 3;
         let hasAnswerFloat = false;
         const isBig = !!(isPlay && (stageHit?.major || rescued || ghostCleared));
         if (isPlay) {
           const pack = normalizeFxPack(p.settings.fxPack), flowRes = view.advanceFlow();
-          const fx = pickAnswerFx({
-            goalRecent: Date.now() - (view.lastGoalFxAt || 0) < GOAL_FX_SUPPRESS_MS,
-            stageHit,
-            rescued,
-            ghostCleared,
-            tieredUp: flowRes.tieredUp,
-            ease
-          });
+          const goalRecent = Date.now() - (view.lastGoalFxAt || 0) < GOAL_FX_SUPPRESS_MS;
+          const fx = pickAnswerFx({ goalRecent, stageHit, rescued, ghostCleared, tieredUp: flowRes.tieredUp, ease });
           if (p.settings.fxSound && fx.sound !== "none") {
             if (fx.sound === "milestone") FX.milestone(vol, pack);
             else if (fx.sound === "rescue") FX.rescue(vol, pack);
@@ -9619,6 +10371,9 @@ function answerButtons(view, row, el, st, cardEl) {
             } else if (flowRes.tieredUp) {
               FX.float(rect, t("flowUp", { n: flowRes.count }), "is-flow");
               hasAnswerFloat = true;
+            } else if (ease === 4) {
+              FX.float(rect, t("easyFloat"), "is-flow");
+              hasAnswerFloat = true;
             }
           }
           if (stageHit?.major) flashCardSweep(cardEl);
@@ -9640,12 +10395,26 @@ function answerButtons(view, row, el, st, cardEl) {
         }
         if (ease >= 3) tryResolveLeech(view, cardEl, st, rect, hasAnswerFloat ? 260 : 0);
         if (trackPlay) for (const v of p.views()) v.updateGoal();
-        if (isPlay && p.settings.fxAnim && !swiped) {
+        if (isPlay) {
+          FX.pulsePill(view.goalEl?.querySelector(".cw-flow-pill"));
           const doneNow = p.tracker.goalDone(), goalNow = p.tracker.goalTarget();
-          const target = view.goalEl?.querySelector(doneNow >= goalNow ? ".cw-trail-lamp" : ".cw-trail-walker") || view.goalEl?.querySelector(".cw-goal-text");
-          if (target?.isConnected) {
-            const color = ease === 1 ? "#e0a53c" : ease === 4 ? "#48dbfb" : isBig ? "#ffd166" : "#5cc495";
-            FX.sparkTo(rect, target.getBoundingClientRect(), { color, gold: isBig, onArrive: () => FX.hopWalker(view.goalEl) });
+          const gm = goalMilestone(doneNow, goalNow);
+          if (gm && view._lastMilestoneDone !== doneNow) {
+            view._lastMilestoneDone = doneNow;
+            const anchor = view.goalEl?.querySelector(".cw-trail-walker, .cw-trail-lamp, .cw-goal-text");
+            if (p.settings.fxSound && gm === "halfway" && Date.now() - (view.lastGoalFxAt || 0) >= GOAL_FX_SUPPRESS_MS) {
+              setTimeout(() => FX.halfway(vol, normalizeFxPack(p.settings.fxPack)), 160);
+            }
+            if (p.settings.fxAnim && anchor?.isConnected) {
+              FX.float(anchor.getBoundingClientRect(), t(gm === "lastOne" ? "lastOneFloat" : "halfwayFloat"), gm === "lastOne" ? "is-milestone" : "is-flow");
+            }
+          }
+          if (p.settings.fxAnim && !swiped) {
+            const target = view.goalEl?.querySelector(doneNow >= goalNow ? ".cw-trail-lamp" : ".cw-trail-walker") || view.goalEl?.querySelector(".cw-goal-text");
+            if (target?.isConnected) {
+              const color = ease === 1 ? "#e0a53c" : ease === 4 ? "#48dbfb" : isBig ? "#ffd166" : "#5cc495";
+              FX.sparkTo(rect, target.getBoundingClientRect(), { color, gold: isBig, onArrive: () => FX.hopWalker(view.goalEl) });
+            }
           }
         }
         maybeShowInterlude(view);
@@ -9687,6 +10456,8 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     this.wrapBtn = null;
     this.playBtn = null;
     this.styleBtn = null;
+    this.tabsTitleEl = null;
+    this._tabsMeta = null;
     this.questsOpen = false;
     this._seenQuestsDay = "";
     this._seenQuests = /* @__PURE__ */ new Set();
@@ -9736,26 +10507,30 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     } else this.select(to, true);
   }
   onKey(evt) {
-    if (this.activeMode === "inbox" || this.activeMode === "tutor") return;
-    if (this.app.workspace.getActiveViewOfType(_CardView) !== this || evt.metaKey || evt.ctrlKey || evt.altKey || evt.isComposing) return;
-    if (evt.target instanceof HTMLElement && evt.target.closest("input, textarea, select, [contenteditable='true']")) return;
-    if (evt.key === "ArrowDown" || evt.key === "ArrowUp") {
-      if (!this.contentEl.querySelector(LIVE_SEL)) return;
-      evt.preventDefault();
-      this.stepCard(evt.key === "ArrowDown" ? 1 : -1);
-      return;
+    handleViewKey(this, evt, _CardView);
+  }
+  isEditingInline() {
+    const el = this.contentEl;
+    if (!el?.isConnected) return false;
+    if (el.querySelector(".cw-draft-ed, .cw-tutor-save, .cw-paste-box, .cw-merge-panel, .cw-tutor-drawer:not(.is-hidden), .is-leaving")) return true;
+    const ae = el.ownerDocument?.activeElement;
+    if (typeof ae?.matches === "function" && el.contains(ae) && ae.matches("input, textarea, select, [contenteditable='true']")) return true;
+    return [...el.querySelectorAll(".cw-inbox-add input, .cw-tutor-add input")].some((i) => i.value?.trim());
+  }
+  async refreshTabBadges() {
+    const title = this.tabsTitleEl;
+    if (!title?.isConnected || !this._tabsMeta) return;
+    const prevPulse = title.querySelector(".cw-mode-tabs .cw-badge-cap.is-pulse")?.textContent || "";
+    const pool = await this.plugin.poolService.walk();
+    if (!title.isConnected || !this._tabsMeta) return;
+    const rangeEl = title.querySelector(".cw-range");
+    title.querySelector(".cw-mode-tabs")?.remove();
+    renderWalkTabs(this, title, { ...this._tabsMeta, pool, todayBiz: this.plugin.tracker.businessDay(), beforeEl: rangeEl });
+    const nextBadge = title.querySelector(".cw-mode-tabs .cw-badge-cap.is-pulse");
+    if (nextBadge && nextBadge.textContent !== prevPulse && this.plugin.isPlayMode() && this.plugin.settings.fxAnim) {
+      FX.pulsePill(nextBadge);
     }
-    const c = this.selected?.isConnected && this.selected.matches(LIVE_SEL) ? this.selected : null;
-    if (!c) return;
-    let btn = null;
-    if (evt.key === " ") btn = c.querySelector(".cw-reveal");
-    else if (evt.key === "t" || evt.key === "T") btn = c.querySelector(".cw-tutor-btn");
-    else if (/^[1-4]$/.test(evt.key)) {
-      const k = this.plugin.settings.simpleRating && evt.key === "2" ? "3" : evt.key;
-      btn = c.querySelector(`.cw-ease.is-${k}`);
-    }
-    if (evt.key === " " || btn) evt.preventDefault();
-    if (btn && !btn.disabled) btn.click();
+    if (this.finishBox?.isConnected) this.paintFinish();
   }
   select(c, scroll) {
     if (this.selected && this.selected !== c) this.selected.removeClass("is-selected");
@@ -9775,6 +10550,8 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     this.finishBox = null;
     this.wrapBtn = null;
     this.styleBtn = null;
+    this.tabsTitleEl = null;
+    this._tabsMeta = null;
     el.empty();
     el.addClass("cw-view");
     el.toggleClass("cw-swipe-on", isSwipeEnabled(p.settings.swipeGesture, p.mobile));
@@ -9809,9 +10586,14 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     this.goalEl = top.createDiv({ cls: "cw-goal" });
     this.updateGoal();
     await this.renderWalk(el, today, stale);
-    if (!stale() && this.focus.focused) {
-      const f = el.querySelector(LIVE_SEL);
-      if (f) this.focus.focusOn(f, null);
+    if (!stale()) {
+      if (this.focus.focused) {
+        const f = el.querySelector(LIVE_SEL);
+        if (f) this.focus.focusOn(f, null);
+      } else if (!this.selected?.isConnected) {
+        const f = el.querySelector(LIVE_SEL);
+        if (f) this.select(f);
+      }
     }
   }
   applyPlayMode() {
@@ -9841,8 +10623,7 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
   updateGoal() {
     const g = this.goalEl;
     if (!g?.isConnected) return;
-    const p = this.plugin, isPlay = p.isPlayMode(), done = p.tracker.goalDone(), goal = p.tracker.goalTarget();
-    const today = p.tracker.businessDay();
+    const p = this.plugin, isPlay = p.isPlayMode(), done = p.tracker.goalDone(), goal = p.tracker.goalTarget(), today = p.tracker.businessDay();
     g.empty();
     g.toggleClass("is-met", done >= goal);
     if (isPlay) renderTrailBar(g, done, goal);
@@ -9856,8 +10637,7 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
       const showRestPass = isPlay && !!p.settings.gamifyRestPass;
       const info = isPlay ? computeStreak(n, goal, today, { restPass: showRestPass, passEvery: REST_PASS_EVERY, maxPasses: REST_PASS_MAX }) : null;
       for (let i = 13; i >= 0; i--) {
-        const d = shiftIsoDay(today, -i), k = n(d);
-        const isRest = !!(info && k === 0 && info.restDays.has(d));
+        const d = shiftIsoDay(today, -i), k = n(d), isRest = !!(info && k === 0 && info.restDays.has(d));
         row.createSpan({
           cls: "cw-day" + (k >= goal ? " is-met" : k ? " is-some" : isRest ? " is-rest" : ""),
           attr: { "aria-label": isRest ? t("dayRestTip", { d }) : t("dayTip", { d, n: k }) }
@@ -9924,6 +10704,14 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
   paintFinish() {
     if (!this.finishBox?.isConnected) return;
     const p = this.plugin, done = p.tracker.goalDone(), goal = p.tracker.goalTarget(), today = p.tracker.businessDay();
+    const inboxOn = !!String(p.settings.inboxFolder || "").trim();
+    const readyDrafts = inboxOn ? (p.poolService.cache?.inbox || []).filter((d) => (!d.meta?.cool || d.meta.cool <= today) && diffIsoDays(d.dateIso, today) <= INBOX_STALE_DAYS).length : 0;
+    const pulse = inboxOn && p._deltaPulse?.day === today ? p._deltaPulse : null;
+    if (inboxOn && !pulse && !p._deltaPulsePromise) {
+      peekDeltaPulse(p).then((pl) => {
+        if (pl?.count && this.finishBox?.isConnected) this.paintFinish();
+      });
+    }
     renderFinishCard(this, this.finishBox, {
       done,
       goal,
@@ -9933,6 +10721,21 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
       dayPlay: p.settings.gamifyEnabled ? p.local.dayPlay?.[today] : null,
       quests: p.isPlayMode() ? getDailyQuests(p, today) : null,
       today,
+      deltaBridge: inboxOn ? {
+        pulseCount: pulse?.count || 0,
+        readyDrafts,
+        onOpenInbox: async (scan) => {
+          this._wantSelectIdx = null;
+          p.local.walkMode = "inbox";
+          p.saveLocal();
+          if (scan && pulse?.result) {
+            this.harvestState = pulse.result;
+            this.harvestOpen = true;
+            await this.render();
+          } else if (scan) await runHarvestNow(this, 1);
+          else await this.render();
+        }
+      } : null,
       onMore: (n) => {
         this.target = this.wrappedUp && done < goal ? done + n : Math.max(goal, done) + n;
         this.wrappedUp = false;
@@ -9970,6 +10773,8 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     const pool = await p.poolService.walk();
     if (stale()) return;
     const todayBiz = p.tracker.businessDay(), s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
+    this.tabsTitleEl = title;
+    this._tabsMeta = { mode, subj, hasLang, inboxOn };
     renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
     if (mode === "inbox") {
       if (setupInbox) renderInboxSetupCard(this, s);
@@ -10002,11 +10807,7 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
     const due = dueN.size ? shuffle([...src.card, ...src.cloze].filter((it) => dueN.has(p.scheduler.noteKey(it))), rand) : [];
     h.createEl("span", { cls: "cw-hint", text: t("counts", { c: src.card.length, z: src.cloze.length }) + (due.length ? t("dueN", { n: due.length }) : "") });
     this.leftEl = h.createSpan({ cls: "cw-hint cw-left" });
-    this.styleBtn = h.createEl("button", {
-      text: `${walkStyleLabel(normalizeWalkStyle(p.local.walkStyle))} ▾`,
-      cls: "cw-style-btn",
-      attr: { "aria-label": t("walkStyleTip") }
-    });
+    this.styleBtn = h.createEl("button", { text: `${walkStyleLabel(normalizeWalkStyle(p.local.walkStyle))} ▾`, cls: "cw-style-btn", attr: { "aria-label": t("walkStyleTip") } });
     this.styleBtn.onclick = (evt) => openWalkStyleMenu(this, evt, today);
     this.wrapBtn = h.createEl("button", { text: t("wrapUp"), cls: "cw-wrap-btn", attr: { "aria-label": t("wrapUpTip") } });
     this.wrapBtn.setCssStyles({ display: "none" });
@@ -10032,14 +10833,7 @@ var CardView = class _CardView extends import_obsidian16.ItemView {
       const openOrder = order.filter(can), heldOrder = order.filter((it) => !can(it));
       const sortedOpen = sortByWalkStyle(openOrder, walkStyle, (it) => {
         const nk = p.scheduler.noteKey(it);
-        return {
-          len: plain(cardMd(it.text)).length,
-          at: it.at || 0,
-          isDue: dueN.has(nk),
-          lateTier: notes?.late?.get(nk) || 0,
-          typeTag: it.typeTag || "",
-          isLeech: !!(nk && leeches.has(nk))
-        };
+        return { len: plain(cardMd(it.text)).length, at: it.at || 0, isDue: dueN.has(nk), lateTier: notes?.late?.get(nk) || 0, typeTag: it.typeTag || "", isLeech: !!(nk && leeches.has(nk)) };
       });
       order.splice(0, order.length, ...sortedOpen, ...heldOrder);
     } else if (notes) {
@@ -10526,6 +11320,8 @@ var CardWalk = class extends import_obsidian18.Plugin {
     this.ankiOffer = null;
     this.ankiProbed = false;
     this._unloaded = false;
+    this._inboxWatchTimer = null;
+    this._pulseWatchTimer = null;
     await this.scheduler.init();
     if (this.mobile && !this.scheduler.isLocal()) this.sync.initMobileSnap();
     this.registerView(VIEW, (leaf) => new CardView(leaf, this));
@@ -10622,7 +11418,7 @@ ${cap.raw}`);
         const reasonLabel = t("manualCapture"), isCard = /(?:^|\s)#(?:card|flashcard|reversed)\b|==[^=\n]+==/i.test(cap.raw);
         const arrow = !isCard ? splitBeliefArrow(cap.raw) : null;
         const cls = !isCard && !arrow ? classifyQuestion(cap.raw, { mode: "journal", customRules: getCustomRuleSet(this.settings) }) : null;
-        const draft = isCard ? normalizeLlmDraft(cap.raw, { src: cap.src, key, seen: 1 }, { coolIso: today, reasonLabel }) : arrow ? buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, src: cap.src, key, reasonLabel, langCode: lang() }) : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+        const draft = isCard ? normalizeLlmDraft(cap.raw, { src: cap.src, key, seen: 1 }, { coolIso: today, reasonLabel }) : arrow ? buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, src: cap.src, key, reasonLabel, langCode: lang() }) : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, conceptHint: cls?.conceptHint || "", query: cls?.queryHint || "", suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
         const res = await saveInboxDraft(this, draft, { dateIso: today, key });
         if (!res.ok) {
           new import_obsidian18.Notice(t(res.reason, { p: res.targetPath || "" }));
@@ -10641,6 +11437,11 @@ ${cap.raw}`);
       }
     });
     this.app.workspace.onLayoutReady(async () => {
+      if (this._unloaded) return;
+      this.registerEvent(this.app.vault.on("modify", (f) => this.onVaultDeltaFile(f)));
+      this.registerEvent(this.app.vault.on("create", (f) => this.onVaultDeltaFile(f)));
+      this.registerEvent(this.app.vault.on("delete", (f) => this.onVaultDeltaFile(f)));
+      this.registerEvent(this.app.vault.on("rename", (f, oldPath) => this.onVaultDeltaFile(f, oldPath)));
       const today = todayKey();
       if (this.settings.autoOpen && this.local.lastAutoOpen !== today) {
         this.local.lastAutoOpen = today;
@@ -10655,6 +11456,50 @@ ${cap.raw}`);
       }
     });
   }
+  onVaultDeltaFile(file, oldPath = "") {
+    if (this._unloaded) return;
+    const kind = classifyDeltaVaultEvent(this, file?.path) || classifyDeltaVaultEvent(this, oldPath);
+    if (!kind) return;
+    const external = Date.now() - (this._internalWriteAt || 0) > 800;
+    if (kind === "inbox") {
+      this.poolService.cache = null;
+      invalidateAlphaCache(this.app.vault);
+      invalidateDeltaPulse(this);
+      if (!external || !this.views().length) return;
+      clearTimeout(this._inboxWatchTimer);
+      this._inboxWatchTimer = setTimeout(() => {
+        this._inboxWatchTimer = null;
+        if (this._unloaded) return;
+        for (const vw of this.views()) {
+          if (vw.activeMode === "inbox" || vw.activeMode === "tutor") {
+            if (!vw.isEditingInline()) vw.render();
+          } else {
+            vw.refreshTabBadges();
+          }
+        }
+      }, 450);
+      return;
+    }
+    invalidateDeltaPulse(this);
+    if (!external || !this.views().length) return;
+    clearTimeout(this._pulseWatchTimer);
+    this._pulseWatchTimer = setTimeout(async () => {
+      this._pulseWatchTimer = null;
+      if (this._unloaded || !this.views().length) return;
+      const pl = await peekDeltaPulse(this, { force: true });
+      if (this._unloaded) return;
+      for (const vw of this.views()) {
+        if (vw.activeMode === "inbox") {
+          if (!vw.isEditingInline() && !vw.harvestBusy && (vw.harvestDays || 1) === 1 && pl?.result) {
+            vw.harvestState = pl.result;
+            vw.render();
+          }
+        } else {
+          vw.refreshTabBadges();
+        }
+      }
+    }, 1200);
+  }
   async ensureInboxReady() {
     if (String(this.settings.inboxFolder || "").trim()) return;
     await enableDefaultInbox(this, lang());
@@ -10663,7 +11508,11 @@ ${cap.raw}`);
   onunload() {
     this._unloaded = true;
     clearTimeout(this.classifyTimer);
+    clearTimeout(this._inboxWatchTimer);
+    clearTimeout(this._pulseWatchTimer);
     this.classifyTimer = null;
+    this._inboxWatchTimer = null;
+    this._pulseWatchTimer = null;
     this.stopSync();
     this.sync?.stop();
     this.flushPending();

@@ -58,14 +58,17 @@ export async function logHelpedCard(plugin, item, todayIso = "") {
     if (!inboxDir || !vault || !item) return { ok: false, reason: "noTarget" };
     const day = todayIso || plugin.tracker?.businessDay?.() || new Date().toISOString().slice(0, 10);
     const { key, line } = entryLine(item, day);
+    plugin._internalWriteAt = Date.now();
     const res = await appendLine(vault, `${inboxDir}/_helped.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
     invalidateAlphaCache(vault);
+    plugin._deltaPulse = null;
     const count = await readHelpedCount(plugin, item);
     return {
         ok: true, key, count,
         undo: async () => {
+            plugin._internalWriteAt = Date.now();
             const ok = await res.undo();
-            if (ok) invalidateAlphaCache(vault);
+            if (ok) { invalidateAlphaCache(vault); plugin._deltaPulse = null; }
             return ok;
         },
     };
@@ -76,8 +79,18 @@ export async function logRetiredCard(plugin, item, { tag = "obsolete", todayIso 
     if (!inboxDir || !vault || !item) return { ok: true, key: "", undo: async () => true };
     const day = todayIso || plugin.tracker?.businessDay?.() || new Date().toISOString().slice(0, 10);
     const { key, line } = entryLine(item, day, tag);
+    plugin._internalWriteAt = Date.now();
     const res = await appendLine(vault, `${inboxDir}/_retired.md`, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-    return { ok: true, key, undo: res.undo };
+    plugin._deltaPulse = null;
+    return {
+        ok: true, key,
+        undo: async () => {
+            plugin._internalWriteAt = Date.now();
+            const ok = await res.undo();
+            if (ok) plugin._deltaPulse = null;
+            return ok;
+        },
+    };
 }
 
 export async function readWeeklyPromotedCount(plugin, todayIso = "") {
@@ -88,4 +101,12 @@ export async function readWeeklyPromotedCount(plugin, todayIso = "") {
     const end = todayIso || plugin.tracker?.businessDay?.() || new Date().toISOString().slice(0, 10);
     const start = shiftIsoDay(end, -6);
     return countRecentEntries(await vault.cachedRead(f), start, end);
+}
+
+export async function readAlphaSummary(plugin, todayIso = "") {
+    const [weeklyPromoted, entries] = await Promise.all([
+        readWeeklyPromotedCount(plugin, todayIso),
+        readHelpedEntries(plugin),
+    ]);
+    return { weeklyPromoted, totalHelped: entries.length };
 }

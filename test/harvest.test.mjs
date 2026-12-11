@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS } from "../src/constants.js";
+import { logHelpedCard } from "../src/alpha-log.js";
 import { buildTemplateDraft } from "../src/delta.js";
-import { enableDefaultInbox, harvestDelta, saveInboxDraft, saveTutorCandidate, dismissCandidate } from "../src/harvest.js";
+import { classifyDeltaVaultEvent, enableDefaultInbox, harvestDelta, peekDeltaPulse, saveInboxDraft, saveTutorCandidate, dismissCandidate } from "../src/harvest.js";
 import { promoteDraft } from "../src/inbox.js";
 import { LocalScheduler } from "../src/local-scheduler.js";
 import { CardPool } from "../src/pool.js";
@@ -119,12 +120,10 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
         ],
     });
 
-    // 1) Opt-in Inbox setup
     const inboxDir = await enableDefaultInbox(p, "zh");
     assert.equal(inboxDir, "Card Inbox");
     assert.ok(p.settings.cardTypes.includes("#ct/correction"));
 
-    // 2) Harvest ranks /btw higher than equivalent non-/btw question
     const res1 = await harvestDelta(p, { days: 1 });
     assert.equal(res1.usedAgentDeck, true);
     assert.equal(res1.stats.btwCount, 1);
@@ -134,7 +133,6 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
     assert.equal(res1.candidates[0].parentTitle, "架构重构任务");
     assert.equal(res1.candidates[1].score, 80);
 
-    // 3) Save draft to Card Inbox & guard duplicate key
     const btwCand = res1.candidates[0];
     const draftText = buildTemplateDraft(btwCand, { coolIso: "2026-12-08", style: "card", reasonLabel: "/btw 旁问" });
     const saveRes = await saveInboxDraft(p, draftText, { dateIso: "2026-12-08", key: btwCand.key });
@@ -144,12 +142,10 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
     assert.equal(dupRes.ok, false);
     assert.equal(dupRes.reason, "harvestDupKey");
 
-    // 4) Pool isolates draft inside pool.inbox (main pool still empty)
     const pool1 = await p.poolService.walk();
     assert.equal(pool1.card.length, 0);
     assert.equal(pool1.inbox.length, 1);
 
-    // 5) Promote draft into today's journal -> strips <!-- cw:... -->, enters main pool
     const prom = await promoteDraft(p, pool1.inbox[0]);
     assert.equal(prom.ok, true);
     assert.equal(p._files.get("日记/2026-12-08.md").content.includes("<!-- cw:"), false);
@@ -159,7 +155,6 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
     assert.equal(pool2.inbox.length, 0);
     assert.equal(pool2.card.length, 1);
 
-    // 6) LocalScheduler schedules & records review of promoted card
     const sched = new LocalScheduler(p);
     await sched.init();
     const open = await sched.openNotes(pool2);
@@ -168,7 +163,6 @@ test("Primary closed loop: enable Inbox -> harvest /btw -> save draft -> walk po
     await sched.answer(ins.card, 3, 4);
     assert.equal(sched.state.byDay["2026-12-08"], 1);
 
-    // 7) Route second candidate to Tutor Queue & verify pool.tutor + dismissCandidate exclusion
     const normCand = res1.candidates[1];
     const tRes = await saveTutorCandidate(p, normCand, "2026-12-08", "概念");
     assert.equal(tRes.ok, true);
@@ -237,7 +231,6 @@ test("harvestDelta falls back to journal AI rounds and _btw-feed.md when Agent D
     assert.ok(histC && histC.btwOrigin === "claude-history" && histC.answer === "");
     assert.equal(res.candidates[2].source, "journal:ai-round");
 
-    // Cross-device key parity with desktop getRecentQuestions path
     const pDesk = makeVaultPlugin({
         filesInit: {},
         recentQuestions: [{
@@ -270,4 +263,89 @@ test("harvestDelta skips only private blocks inside journals when privateLinks i
     assert.equal(res.candidates.length, 1);
     assert.equal(res.candidates[0].text, "什么是幂等性？");
     assert.equal(res.candidates[0].answer, "多次执行结果相同");
+});
+
+test("harvestDelta merges desktop getRecentQuestions + cross-device _btw-feed + Agent Deck/done + Alpha feedback, and peekDeltaPulse caches & invalidates", async () => {
+    const feed = [
+        "---",
+        "private: true",
+        "---",
+        "```json",
+        JSON.stringify([
+            {
+                agent: "claude", client: "claude", sid: "s-shared",
+                round: 1, date: "2026-12-08", project: "card-walk",
+                ask: "什么是背压？", said: "消费者限速上游生产者的流控机制。",
+                isBtw: true, btwOrigin: "slash-btw", src: "claude:s-shared#B1",
+            },
+            {
+                agent: "claude", client: "claude", sid: "s-mobile-only",
+                round: 1, date: "2026-12-08", project: "Redis",
+                ask: "为什么分布式锁释放要用 Lua 脚本？", said: "保证校验 owner 与 DEL 的原子性。",
+                isBtw: true, btwOrigin: "slash-btw", src: "claude:s-mobile-only#B1",
+            },
+        ]),
+        "```",
+    ].join("\n");
+
+    const p = makeVaultPlugin({
+        filesInit: {
+            "日记/2026-12-08.md": "# 今日\n- [[Redis]] 笔记：缓存命中 #card ^r-card\n  - 命中测试\n",
+            "Agent Deck/记忆/_btw-feed.md": feed,
+            "Agent Deck/done/已完成任务.md": "## 2026-12-08\n- Pin: 发布前核对版本号三处同步\n  - manifest / package / versions\n",
+            "Card Inbox/_helped.md": "---\nprivate: true\n---\n\n- 2026-12-07 `h1` [[Redis]] · 日记/2026-12-07.md#L2\n",
+            "Card Inbox/_retired.md": "---\nprivate: true\n---\n\n- 2026-12-06 `obs-key` [obsolete] [[LegacyTool]] · Old.md#L1\n",
+        },
+        recentQuestions: [
+            {
+                agent: "claude", client: "claude", sid: "s-shared",
+                round: 1, date: "2026-12-08", project: "card-walk",
+                ask: "什么是背压？", said: "消费者限速上游生产者的流控机制。",
+                isBtw: true, btwOrigin: "slash-btw", src: "claude:s-shared#B1",
+            },
+        ],
+    });
+    await enableDefaultInbox(p, "zh");
+
+    const res = await harvestDelta(p, { days: 1 });
+    assert.equal(res.usedAgentDeck, true);
+    assert.equal(res.usedBtwFeed, true);
+    assert.equal(res.candidates.length, 3, "shared /btw deduped + mobile /btw + done Pin marker");
+    assert.equal(res.stats.alphaCount, 1);
+
+    const redisBtw = res.candidates.find((c) => c.src === "claude:s-mobile-only#B1");
+    assert.ok(redisBtw);
+    assert.equal(redisBtw.alphaHits, 1);
+    assert.ok(redisBtw.reasons.includes("alpha"));
+    assert.ok(res.candidates.some((c) => c.source === "deck:done" && c.answer.includes("manifest")));
+
+    const pulse1 = await peekDeltaPulse(p);
+    assert.ok(pulse1);
+    assert.equal(pulse1.count, 3);
+    assert.equal(pulse1.highCount, 3);
+    const pulse2 = await peekDeltaPulse(p);
+    assert.equal(pulse2, pulse1, "cached within 5-min TTL");
+
+    const pool = await p.poolService.walk();
+    await logHelpedCard(p, pool.card[0], "2026-12-08");
+    assert.equal(p._deltaPulse, null, "logHelpedCard invalidates delta pulse");
+
+    const pulse3 = await peekDeltaPulse(p);
+    assert.notEqual(pulse3, pulse1);
+    await saveInboxDraft(p, "- 草稿 #card <!-- cw:key=new-k -->\n  - A", { dateIso: "2026-12-08", key: "new-k" });
+    assert.equal(p._deltaPulse, null, "saveInboxDraft invalidates delta pulse");
+
+    assert.equal(classifyDeltaVaultEvent(p, "Card Inbox/2026-12-08.md"), "inbox");
+    assert.equal(classifyDeltaVaultEvent(p, "Card Inbox/_helped.md"), "inbox");
+    assert.equal(classifyDeltaVaultEvent(p, "Agent Deck/记忆/_btw-feed.md"), "source");
+    assert.equal(classifyDeltaVaultEvent(p, "Agent Deck/done/已完成任务.md"), "source");
+    assert.equal(classifyDeltaVaultEvent(p, "日记/2026-12-08.md"), "source");
+    assert.equal(classifyDeltaVaultEvent(p, "日记/2026-12-07.md"), "");
+    assert.equal(classifyDeltaVaultEvent(p, "Notes/Other.md"), "");
+    assert.equal(classifyDeltaVaultEvent(p, "Card Inbox/image.png"), "");
+    p.app.plugins.plugins["agent-deck"].settings = { dream: { dir: "CustomDeck/Dream" }, doneDir: "CustomDeck/Archive" };
+    assert.equal(classifyDeltaVaultEvent(p, "CustomDeck/Dream/m1.md"), "source");
+    assert.equal(classifyDeltaVaultEvent(p, "CustomDeck/Archive/2026.md"), "source");
+    p.settings.inboxFolder = "";
+    assert.equal(classifyDeltaVaultEvent(p, "Agent Deck/记忆/_btw-feed.md"), "");
 });

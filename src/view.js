@@ -1,7 +1,7 @@
 import { ItemView, Notice, Scope, moment } from "obsidian";
-import { GLIDE_EASE, LIVE_SEL, REST_PASS_EVERY, REST_PASS_MAX, SESSION_IDLE_MS, VIEW, WALK_RANGES } from "./constants.js";
+import { GLIDE_EASE, INBOX_STALE_DAYS, LIVE_SEL, REST_PASS_EVERY, REST_PASS_MAX, SESSION_IDLE_MS, VIEW, WALK_RANGES } from "./constants.js";
 import { t } from "./i18n.js";
-import { parseCardTypes, shiftIsoDay } from "./card-meta.js";
+import { diffIsoDays, parseCardTypes, shiftIsoDay } from "./card-meta.js";
 import { cardMd, plain } from "./card-text.js";
 import {
     advanceFlow as stepFlow,
@@ -24,14 +24,16 @@ import {
     walkStyleLabel,
 } from "./gamify-ui.js";
 import { FX } from "./fx.js";
+import { peekDeltaPulse } from "./harvest.js";
 import { allCards } from "./pool.js";
 import { rng, weightedShuffle } from "./utils.js";
 import { collapseCard, glide, reducedMotion } from "./dom.js";
 import { FocusController } from "./focus.js";
 import { GamepadController } from "./gamepad.js";
 import { renderSync } from "./sync-panel.js";
-import { renderInboxSetupCard } from "./harvest-view.js";
-import { renderInboxTab, renderPacingSlot, renderSubjectChips, renderTutorTab, renderTypeChips, renderWalkTabs } from "./triage-view.js";
+import { renderInboxSetupCard, runHarvestNow } from "./harvest-view.js";
+import { renderInboxTab, renderTutorTab, renderWalkTabs } from "./triage-view.js";
+import { handleViewKey, renderPacingSlot, renderSubjectChips, renderTypeChips } from "./ui-shared.js";
 import { renderWalkCard } from "./walk-card.js";
 
 export class CardView extends ItemView {
@@ -50,6 +52,8 @@ export class CardView extends ItemView {
         this.wrapBtn = null;
         this.playBtn = null;
         this.styleBtn = null;
+        this.tabsTitleEl = null;
+        this._tabsMeta = null;
         this.questsOpen = false;
         this._seenQuestsDay = "";
         this._seenQuests = new Set();
@@ -85,27 +89,31 @@ export class CardView extends ItemView {
         else this.select(to, true);
     }
 
-    onKey(evt) {
-        if (this.activeMode === "inbox" || this.activeMode === "tutor") return;
-        if (this.app.workspace.getActiveViewOfType(CardView) !== this || evt.metaKey || evt.ctrlKey || evt.altKey || evt.isComposing) return;
-        if (evt.target instanceof HTMLElement && evt.target.closest("input, textarea, select, [contenteditable='true']")) return;
-        if (evt.key === "ArrowDown" || evt.key === "ArrowUp") {
-            if (!this.contentEl.querySelector(LIVE_SEL)) return;
-            evt.preventDefault();
-            this.stepCard(evt.key === "ArrowDown" ? 1 : -1);
-            return;
+    onKey(evt) { handleViewKey(this, evt, CardView); }
+
+    isEditingInline() {
+        const el = this.contentEl;
+        if (!el?.isConnected) return false;
+        if (el.querySelector(".cw-draft-ed, .cw-tutor-save, .cw-paste-box, .cw-merge-panel, .cw-tutor-drawer:not(.is-hidden), .is-leaving")) return true;
+        const ae = el.ownerDocument?.activeElement;
+        if (typeof ae?.matches === "function" && el.contains(ae) && ae.matches("input, textarea, select, [contenteditable='true']")) return true;
+        return [...el.querySelectorAll(".cw-inbox-add input, .cw-tutor-add input")].some((i) => i.value?.trim());
+    }
+
+    async refreshTabBadges() {
+        const title = this.tabsTitleEl;
+        if (!title?.isConnected || !this._tabsMeta) return;
+        const prevPulse = title.querySelector(".cw-mode-tabs .cw-badge-cap.is-pulse")?.textContent || "";
+        const pool = await this.plugin.poolService.walk();
+        if (!title.isConnected || !this._tabsMeta) return;
+        const rangeEl = title.querySelector(".cw-range");
+        title.querySelector(".cw-mode-tabs")?.remove();
+        renderWalkTabs(this, title, { ...this._tabsMeta, pool, todayBiz: this.plugin.tracker.businessDay(), beforeEl: rangeEl });
+        const nextBadge = title.querySelector(".cw-mode-tabs .cw-badge-cap.is-pulse");
+        if (nextBadge && nextBadge.textContent !== prevPulse && this.plugin.isPlayMode() && this.plugin.settings.fxAnim) {
+            FX.pulsePill(nextBadge);
         }
-        const c = this.selected?.isConnected && this.selected.matches(LIVE_SEL) ? this.selected : null;
-        if (!c) return;
-        let btn = null;
-        if (evt.key === " ") btn = c.querySelector(".cw-reveal");
-        else if (evt.key === "t" || evt.key === "T") btn = c.querySelector(".cw-tutor-btn");
-        else if (/^[1-4]$/.test(evt.key)) {
-            const k = this.plugin.settings.simpleRating && evt.key === "2" ? "3" : evt.key;
-            btn = c.querySelector(`.cw-ease.is-${k}`);
-        }
-        if (evt.key === " " || btn) evt.preventDefault();
-        if (btn && !btn.disabled) btn.click();
+        if (this.finishBox?.isConnected) this.paintFinish();
     }
 
     select(c, scroll) {
@@ -118,7 +126,7 @@ export class CardView extends ItemView {
         const seq = (this.renderSeq = (this.renderSeq || 0) + 1), stale = () => seq !== this.renderSeq;
         const el = this.contentEl, p = this.plugin, today = p.tracker.businessDay();
         if (this.recapDay !== today) { this.recap = createSessionRecap(); this.recapDay = today; }
-        this.finishBox = null; this.wrapBtn = null; this.styleBtn = null;
+        this.finishBox = null; this.wrapBtn = null; this.styleBtn = null; this.tabsTitleEl = null; this._tabsMeta = null;
         el.empty(); el.addClass("cw-view"); el.toggleClass("cw-swipe-on", isSwipeEnabled(p.settings.swipeGesture, p.mobile));
         this.selected = null; this.focus.bindKeys();
         if (p.settings.gamifyEnabled) checkQuestFx(this, today, true);
@@ -146,7 +154,10 @@ export class CardView extends ItemView {
         this.syncEl = top.createDiv({ cls: "cw-sync" }); renderSync(this);
         this.goalEl = top.createDiv({ cls: "cw-goal" }); this.updateGoal();
         await this.renderWalk(el, today, stale);
-        if (!stale() && this.focus.focused) { const f = el.querySelector(LIVE_SEL); if (f) this.focus.focusOn(f, null); }
+        if (!stale()) {
+            if (this.focus.focused) { const f = el.querySelector(LIVE_SEL); if (f) this.focus.focusOn(f, null); }
+            else if (!this.selected?.isConnected) { const f = el.querySelector(LIVE_SEL); if (f) this.select(f); }
+        }
     }
 
     applyPlayMode() {
@@ -178,8 +189,7 @@ export class CardView extends ItemView {
     updateGoal() {
         const g = this.goalEl;
         if (!g?.isConnected) return;
-        const p = this.plugin, isPlay = p.isPlayMode(), done = p.tracker.goalDone(), goal = p.tracker.goalTarget();
-        const today = p.tracker.businessDay();
+        const p = this.plugin, isPlay = p.isPlayMode(), done = p.tracker.goalDone(), goal = p.tracker.goalTarget(), today = p.tracker.businessDay();
         g.empty(); g.toggleClass("is-met", done >= goal);
         if (isPlay) renderTrailBar(g, done, goal);
         else g.createDiv({ cls: "cw-goal-bar" }).createDiv({ cls: "cw-goal-fill" }).setCssStyles({ width: Math.min(100, (done / goal) * 100) + "%" });
@@ -192,8 +202,7 @@ export class CardView extends ItemView {
             const showRestPass = isPlay && !!p.settings.gamifyRestPass;
             const info = isPlay ? computeStreak(n, goal, today, { restPass: showRestPass, passEvery: REST_PASS_EVERY, maxPasses: REST_PASS_MAX }) : null;
             for (let i = 13; i >= 0; i--) {
-                const d = shiftIsoDay(today, -i), k = n(d);
-                const isRest = !!(info && k === 0 && info.restDays.has(d));
+                const d = shiftIsoDay(today, -i), k = n(d), isRest = !!(info && k === 0 && info.restDays.has(d));
                 row.createSpan({
                     cls: "cw-day" + (k >= goal ? " is-met" : k ? " is-some" : isRest ? " is-rest" : ""),
                     attr: { "aria-label": isRest ? t("dayRestTip", { d }) : t("dayTip", { d, n: k }) },
@@ -257,21 +266,30 @@ export class CardView extends ItemView {
     paintFinish() {
         if (!this.finishBox?.isConnected) return;
         const p = this.plugin, done = p.tracker.goalDone(), goal = p.tracker.goalTarget(), today = p.tracker.businessDay();
+        const inboxOn = !!String(p.settings.inboxFolder || "").trim();
+        const readyDrafts = inboxOn ? (p.poolService.cache?.inbox || []).filter((d) => (!d.meta?.cool || d.meta.cool <= today) && diffIsoDays(d.dateIso, today) <= INBOX_STALE_DAYS).length : 0;
+        const pulse = inboxOn && p._deltaPulse?.day === today ? p._deltaPulse : null;
+        if (inboxOn && !pulse && !p._deltaPulsePromise) {
+            peekDeltaPulse(p).then((pl) => { if (pl?.count && this.finishBox?.isConnected) this.paintFinish(); });
+        }
         renderFinishCard(this, this.finishBox, {
             done, goal, wrappedUp: this.wrappedUp, isPlay: p.isPlayMode(),
             recap: this.recap, dayPlay: p.settings.gamifyEnabled ? p.local.dayPlay?.[today] : null,
             quests: p.isPlayMode() ? getDailyQuests(p, today) : null, today,
-            onMore: (n) => {
-                this.target = this.wrappedUp && done < goal ? done + n : Math.max(goal, done) + n;
-                this.wrappedUp = false;
-                this.targetDay = today;
-                this.render();
-            },
-            onResumeGoal: () => {
-                this.target = 0;
-                this.wrappedUp = false;
-                this.render();
-            },
+            deltaBridge: inboxOn ? {
+                pulseCount: pulse?.count || 0,
+                readyDrafts,
+                onOpenInbox: async (scan) => {
+                    this._wantSelectIdx = null;
+                    p.local.walkMode = "inbox";
+                    p.saveLocal();
+                    if (scan && pulse?.result) { this.harvestState = pulse.result; this.harvestOpen = true; await this.render(); }
+                    else if (scan) await runHarvestNow(this, 1);
+                    else await this.render();
+                },
+            } : null,
+            onMore: (n) => { this.target = this.wrappedUp && done < goal ? done + n : Math.max(goal, done) + n; this.wrappedUp = false; this.targetDay = today; this.render(); },
+            onResumeGoal: () => { this.target = 0; this.wrappedUp = false; this.render(); },
         });
     }
 
@@ -302,6 +320,8 @@ export class CardView extends ItemView {
         if (stale()) return;
 
         const todayBiz = p.tracker.businessDay(), s = el.createDiv({ cls: "cw-sec cw-walk-sec" }), h = s.createDiv({ cls: "cw-sec-h" }), title = h.createEl("span", { text: t("walk") });
+        this.tabsTitleEl = title;
+        this._tabsMeta = { mode, subj, hasLang, inboxOn };
         renderWalkTabs(this, title, { mode, subj, hasLang, inboxOn, pool, todayBiz });
         if (mode === "inbox") { if (setupInbox) renderInboxSetupCard(this, s); else renderInboxTab(this, s, pool, todayBiz); return; }
         if (mode === "tutor") { renderTutorTab(this, s, pool, todayBiz); return; }
@@ -319,11 +339,7 @@ export class CardView extends ItemView {
         const due = dueN.size ? shuffle([...src.card, ...src.cloze].filter((it) => dueN.has(p.scheduler.noteKey(it))), rand) : [];
         h.createEl("span", { cls: "cw-hint", text: t("counts", { c: src.card.length, z: src.cloze.length }) + (due.length ? t("dueN", { n: due.length }) : "") });
         this.leftEl = h.createSpan({ cls: "cw-hint cw-left" });
-        this.styleBtn = h.createEl("button", {
-            text: `${walkStyleLabel(normalizeWalkStyle(p.local.walkStyle))} ▾`,
-            cls: "cw-style-btn",
-            attr: { "aria-label": t("walkStyleTip") },
-        });
+        this.styleBtn = h.createEl("button", { text: `${walkStyleLabel(normalizeWalkStyle(p.local.walkStyle))} ▾`, cls: "cw-style-btn", attr: { "aria-label": t("walkStyleTip") } });
         this.styleBtn.onclick = (evt) => openWalkStyleMenu(this, evt, today);
         this.wrapBtn = h.createEl("button", { text: t("wrapUp"), cls: "cw-wrap-btn", attr: { "aria-label": t("wrapUpTip") } });
         this.wrapBtn.setCssStyles({ display: "none" });
@@ -340,22 +356,13 @@ export class CardView extends ItemView {
         const walkStyle = normalizeWalkStyle(p.local.walkStyle);
         if (p.isPlayMode() && walkStyle !== "standard") {
             const lt = Math.max(0, Number(p.settings.leechThreshold) || 0);
-            const leeches = lt > 0 && (walkStyle === "minefield" || walkStyle === "warmup")
-                ? await p.scheduler.leechNoteKeys(lt, walkStyle === "minefield")
-                : new Set();
+            const leeches = lt > 0 && (walkStyle === "minefield" || walkStyle === "warmup") ? await p.scheduler.leechNoteKeys(lt, walkStyle === "minefield") : new Set();
             if (stale()) return;
             const can = (it) => !notes || notes.open.has(p.scheduler.noteKey(it));
             const openOrder = order.filter(can), heldOrder = order.filter((it) => !can(it));
             const sortedOpen = sortByWalkStyle(openOrder, walkStyle, (it) => {
                 const nk = p.scheduler.noteKey(it);
-                return {
-                    len: plain(cardMd(it.text)).length,
-                    at: it.at || 0,
-                    isDue: dueN.has(nk),
-                    lateTier: notes?.late?.get(nk) || 0,
-                    typeTag: it.typeTag || "",
-                    isLeech: !!(nk && leeches.has(nk)),
-                };
+                return { len: plain(cardMd(it.text)).length, at: it.at || 0, isDue: dueN.has(nk), lateTier: notes?.late?.get(nk) || 0, typeTag: it.typeTag || "", isLeech: !!(nk && leeches.has(nk)) };
             });
             order.splice(0, order.length, ...sortedOpen, ...heldOrder);
         } else if (notes) {

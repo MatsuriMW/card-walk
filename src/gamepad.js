@@ -87,12 +87,13 @@ export class GamepadController {
         const pads = this.pads();
         if (!pads.length) { this.stop(); return; }
 
+        const ae = v.contentEl?.ownerDocument?.activeElement;
         const canAct = !document.hidden
             && v.activeMode !== "inbox"
             && v.activeMode !== "tutor"
             && v.app.workspace.getActiveViewOfType(this.viewType) === v
-            && !(document.activeElement instanceof HTMLElement
-                && document.activeElement.closest("input, textarea, select, [contenteditable='true']"));
+            && !(typeof ae?.closest === "function"
+                && ae.closest("input, textarea, select, [contenteditable='true']"));
 
         const activeIndices = new Set();
         for (const pad of pads) {

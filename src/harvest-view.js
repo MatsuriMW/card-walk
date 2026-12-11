@@ -2,6 +2,7 @@ import { Notice } from "obsidian";
 import { setCwCool, shiftIsoDay } from "./card-meta.js";
 import { buildBatchDeltaPrompt, buildTemplateDraft } from "./delta.js";
 import { recordDayCount } from "./gamify.js";
+import { playTriageFx } from "./gamify-ui.js";
 import {
     dismissCandidate,
     enableDefaultInbox,
@@ -16,33 +17,21 @@ import { lang, t } from "./i18n.js";
 import { allCards } from "./pool.js";
 import { openWildLapseTutor } from "./tutor-chat.js";
 import { hasTutorCredentials } from "./tutor-llm.js";
-import { copyTutorPrompt, formatSrcLabel, getTutorDelegator, openMetaSrc, undoNotice } from "./ui-shared.js";
+import { bindDraftKeys, copyTutorPrompt, exitTriageRow, formatSrcLabel, getTutorDelegator, openMetaSrc, undoNotice } from "./ui-shared.js";
 import { trimSlashes } from "./utils.js";
 
 const REASON_KEY = {
-    btw: "reasonBtw",
-    concept: "reasonConcept",
-    confuse: "reasonConfuse",
-    contrast: "reasonContrast",
-    hypothesis: "reasonHypothesis",
-    belief: "reasonBelief",
-    taste: "reasonTaste",
-    custom: "reasonCustom",
-    digest: "reasonDigest",
-    termFix: "reasonTermFix",
-    verify: "reasonVerify",
-    qMark: "reasonQMark",
-    userAns: "reasonUserAns",
-    refuted: "reasonRefuted",
-    dream: "reasonDream",
+    btw: "reasonBtw", alpha: "reasonAlpha", concept: "reasonConcept", confuse: "reasonConfuse",
+    contrast: "reasonContrast", hypothesis: "reasonHypothesis", belief: "reasonBelief", taste: "reasonTaste",
+    custom: "reasonCustom", digest: "reasonDigest", termFix: "reasonTermFix", verify: "reasonVerify",
+    qMark: "reasonQMark", userAns: "reasonUserAns", refuted: "reasonRefuted", dream: "reasonDream",
 };
 
 const reasonText = (r) => (REASON_KEY[r] ? t(REASON_KEY[r]) : r);
 const CT_OPTS = ["#ct/term", "#ct/contrast", "#ct/correction", "#ct/check"];
 
 export function renderInboxSetupCard(view, sec) {
-    const p = view.plugin;
-    const box = sec.createDiv({ cls: "cw-card cw-harvest" });
+    const p = view.plugin, box = sec.createDiv({ cls: "cw-card cw-harvest" });
     box.createDiv({ cls: "cw-text", text: t("inboxSetupMsg") });
     const acts = box.createDiv({ cls: "cw-actions" });
     acts.createEl("button", { text: t("inboxSetupBtn"), cls: "mod-cta" }).onclick = async () => {
@@ -147,16 +136,12 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
     if (hasTutorCredentials(p.settings)) {
         const aiBtn = acts.createEl("button", { text: t("harvestAiGen"), cls: "cw-btn-quiet" });
         aiBtn.onclick = async () => {
-            aiBtn.disabled = true;
-            aiBtn.setText(t("harvestAiBusy"));
+            aiBtn.disabled = true; aiBtn.setText(t("harvestAiBusy"));
             try {
                 ta.value = await generateDraftWithLlm(p, cand, { langCode: lang(), coolIso, reasonLabel });
                 pendingResetStyle = "";
-            } catch (e) {
-                new Notice(t("tutorErr", { e: e?.message || e }));
-            } finally {
-                if (aiBtn.isConnected) { aiBtn.disabled = false; aiBtn.setText(t("harvestAiGen")); }
-            }
+            } catch (e) { new Notice(t("tutorErr", { e: e?.message || e })); }
+            finally { if (aiBtn.isConnected) { aiBtn.disabled = false; aiBtn.setText(t("harvestAiGen")); } }
         };
     }
     const saveBtn = acts.createEl("button", { text: t("harvestSave"), cls: "mod-cta" });
@@ -165,38 +150,45 @@ function renderDraftEditor(view, row, cand, todayIso, onSaved) {
         if (saveBtn.isConnected) saveBtn.disabled = busy;
         if (promBtn.isConnected) promBtn.disabled = busy;
     };
-    const commit = async (fn, fmtMsg) => {
+    const commit = async (btnEl, fxKind, fn, fmtMsg) => {
         setBusy(true);
+        const rect = btnEl.getBoundingClientRect();
         try {
             const res = await fn();
             if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, fxKind);
             onSaved();
             undoNotice(fmtMsg(res), async () => {
                 const ok = await res.undo();
                 if (ok) {
                     p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
-                    if (view.harvestState?.candidates && !view.harvestState.candidates.includes(cand)) {
-                        view.harvestState.candidates.unshift(cand);
-                    }
+                    for (const v of p.views()) v.updateGoal();
+                    if (view.harvestState?.candidates && !view.harvestState.candidates.includes(cand)) view.harvestState.candidates.unshift(cand);
                 }
                 view.render();
                 return ok;
             });
-            view.render();
+            exitTriageRow(view, row);
         } finally { setBusy(false); }
     };
-    saveBtn.onclick = () => commit(() => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
-    promBtn.onclick = () => commit(() => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+    saveBtn.onclick = () => commit(saveBtn, "draft", () => saveInboxDraft(p, ta.value, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+    promBtn.onclick = () => commit(promBtn, "promote", () => promoteBlockDirect(p, ta.value, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+    bindDraftKeys(ta, { onSubmit: () => saveBtn.click(), onCancel: () => { ed.remove(); view.select(row); } });
+    ta.focus();
 }
 
 function renderCandidateRow(view, wrap, cand, todayIso) {
     const p = view.plugin, row = wrap.createDiv({ cls: "cw-harvest-item" + (cand.isBtw ? " is-btw" : "") });
+    row.addEventListener("mousedown", () => view.select(row));
     const meta = row.createDiv({ cls: "cw-triage-meta" });
     if (cand.isBtw) meta.createSpan({ cls: "cw-btw-badge", text: "BTW" });
+    if (cand.alphaHits > 0) meta.createSpan({ cls: "cw-alpha-chip", text: t("reasonAlpha") });
     meta.createSpan({ cls: "cw-score-chip", text: `${cand.tier} · ${cand.score}` });
+    if (cand.suggestedType) meta.createSpan({ cls: "cw-type-badge", text: cand.suggestedType });
     const srcName = cand.source.replace(/^transcript:/, "");
-    const reasonParts = (cand.reasons || []).filter((x) => x !== "btw").slice(0, 2).map(reasonText);
+    const reasonParts = (cand.reasons || []).filter((x) => x !== "btw" && x !== "alpha").slice(0, 2).map(reasonText);
     meta.createSpan({ cls: "cw-meta-sep", text: [srcName, ...reasonParts].filter(Boolean).join(" · ") });
     if (cand.hasCard && cand.existingCardRef) {
         const refBtn = meta.createEl("button", {
@@ -238,13 +230,42 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
         if (!view.harvestState?.candidates || view.harvestState.candidates.includes(cand)) return;
         view.harvestState.candidates.splice(Math.max(0, idx), 0, cand);
     };
+    const exitRow = () => exitTriageRow(view, row);
 
     const acts = row.createDiv({ cls: "cw-actions" });
+    const reasonLabel = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
     const findHit = async () => allCards(await p.poolService.walk()).find((x) => `${x.file.path}#L${x.line + 1}` === cand.existingCardRef) || null;
+    const runQuickCommit = async (btn, fxKind, fn, fmtMsg) => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const rect = btn.getBoundingClientRect();
+        try {
+            const draft = buildTemplateDraft(cand, { coolIso: todayIso, style: "card", typeTag: cand.suggestedType, reasonLabel });
+            const res = await fn(draft);
+            if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
+            const idx = dropCand();
+            p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, fxKind);
+            undoNotice(fmtMsg(res), async () => {
+                const ok = await res.undo();
+                if (ok) {
+                    p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                    for (const v of p.views()) v.updateGoal();
+                    restoreCand(idx);
+                }
+                view.render();
+                return ok;
+            });
+            exitRow();
+        } finally { if (btn.isConnected) btn.disabled = false; }
+    };
+
     if (cand.hasCard && cand.existingCardRef) {
-        acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta" }).onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
+        const revBtn = acts.createEl("button", { text: t("harvestRevisitTutor"), cls: "mod-cta", attr: { "data-action": "promote" } });
+        revBtn.onclick = async () => openWildLapseTutor(view, row, cand, await findHit());
         if (p.scheduler.isLocal()) {
-            const nb = acts.createEl("button", { text: t("nudgeDueBtn") });
+            const nb = acts.createEl("button", { text: t("nudgeDueBtn"), attr: { "data-action": "defer" } });
             nb.onclick = async () => {
                 const hit = await findHit();
                 if (!hit) { new Notice(t("lapseCardMissing")); return; }
@@ -253,46 +274,58 @@ function renderCandidateRow(view, wrap, cand, todayIso) {
                 undoNotice(t("nudgedDueMsg"), async () => { const ok = await res.undo(); view.render(); return ok; });
             };
         }
+    } else {
+        const qBtn = acts.createEl("button", { text: t("harvestQuickInbox"), cls: "mod-cta", attr: { "data-action": "promote" } });
+        qBtn.onclick = () => runQuickCommit(qBtn, "draft", (d) => saveInboxDraft(p, d, { dateIso: todayIso, key: cand.key }), (r) => t("harvestSaved", { p: r.path }));
+        if (cand.answer) {
+            const pBtn = acts.createEl("button", { text: t("harvestPromoteNow"), attr: { "data-action": "promoteNow" } });
+            pBtn.onclick = () => runQuickCommit(pBtn, "promote", (d) => promoteBlockDirect(p, d, { key: cand.key, src: cand.src, todayIso }), (r) => t("promotedTo", { p: r.targetPath }));
+        }
     }
-    acts.createEl("button", { text: t("harvestDraft"), cls: cand.hasCard ? "" : "mod-cta" }).onclick = () => {
+    acts.createEl("button", { text: t("harvestDraft"), cls: "cw-btn-quiet", attr: { "data-action": "edit" } }).onclick = () => {
         if (row.querySelector(".cw-draft-ed")) { row.querySelector(".cw-draft-ed").remove(); return; }
         renderDraftEditor(view, row, cand, todayIso, () => dropCand());
     };
-    const tutorBtn = acts.createEl("button", { text: t("toTutor") });
+    const tutorBtn = acts.createEl("button", { text: t("toTutor"), attr: { "data-action": "tutor" } });
     tutorBtn.onclick = async () => {
         tutorBtn.disabled = true;
+        const rect = tutorBtn.getBoundingClientRect();
         try {
-            const base = (cand.reasons || []).slice(0, 2).map(reasonText).join(" · ");
-            const reasonLabel = cand.hasCard ? [t("wildLapseReason"), base].filter(Boolean).join(" · ") : base;
+            const rLabel = cand.hasCard ? [t("wildLapseReason"), reasonLabel].filter(Boolean).join(" · ") : reasonLabel;
             const cSend = cand.hasCard && cand.existingCardRef ? { ...cand, src: cand.existingCardRef } : cand;
-            const res = await saveTutorCandidate(p, cSend, todayIso, reasonLabel);
+            const res = await saveTutorCandidate(p, cSend, todayIso, rLabel);
             if (!res.ok) { new Notice(t(res.reason)); return; }
             const idx = dropCand();
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, "draft");
             undoNotice(t("movedTutorMsg"), async () => {
                 const ok = await res.undo();
-                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); restoreCand(idx); }
+                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); for (const v of p.views()) v.updateGoal(); restoreCand(idx); }
                 view.render();
                 return ok;
             });
-            view.render();
+            exitRow();
         } finally { if (tutorBtn.isConnected) tutorBtn.disabled = false; }
     };
-    const disBtn = acts.createEl("button", { text: t("dismiss"), cls: "cw-btn-quiet" });
+    const disBtn = acts.createEl("button", { text: t("dismiss"), cls: "cw-btn-quiet", attr: { "data-action": "dismiss" } });
     disBtn.onclick = async () => {
         disBtn.disabled = true;
+        const rect = disBtn.getBoundingClientRect();
         try {
             const res = await dismissCandidate(p, cand, todayIso);
             if (!res.ok) { new Notice(t(res.reason)); return; }
             const idx = dropCand();
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, "dismiss");
             undoNotice(t("harvestDismissed"), async () => {
                 const ok = await res.undo();
-                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); restoreCand(idx); }
+                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); for (const v of p.views()) v.updateGoal(); restoreCand(idx); }
                 view.render();
                 return ok;
             });
-            view.render();
+            exitRow();
         } finally { if (disBtn.isConnected) disBtn.disabled = false; }
     };
     if (cand.src) {

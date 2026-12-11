@@ -36,7 +36,7 @@ export function attachFocusSwipe(view, cardEl, st) {
         const p = view.plugin;
         if (!cardEl.hasClass("is-focus") || st.answered || !isSwipeEnabled(p.settings.swipeGesture, p.mobile)) return;
         if ((evt.pointerType === "mouse" && evt.button !== 0) || evt.shiftKey) return;
-        if (evt.target instanceof HTMLElement && evt.target.closest(IGNORE_SEL)) return;
+        if (typeof evt.target?.closest === "function" && evt.target.closest(IGNORE_SEL)) return;
         tr = { id: evt.pointerId, x0: evt.clientX, y0: evt.clientY, dx: 0, dy: 0, axis: "", moved: false, locked: false, ready: false, type: evt.pointerType };
     });
 

@@ -1,6 +1,6 @@
 import { Notice } from "obsidian";
 import { MERGE_BASKET_MAX } from "./constants.js";
-import { logRetiredCard, readWeeklyPromotedCount } from "./alpha-log.js";
+import { logHelpedCard, logRetiredCard, readAlphaSummary } from "./alpha-log.js";
 import { parseCwMeta, shiftIsoDay } from "./card-meta.js";
 import {
     buildBeliefTemplate,
@@ -16,14 +16,104 @@ import {
     redactText,
     splitBeliefArrow,
 } from "./delta.js";
-import { recordDayCount } from "./gamify.js";
+import { FX } from "./fx.js";
+import { recordDayCount, recordSessionHelped } from "./gamify.js";
+import { flashCardSweep, playTriageFx, tryResolveLeech } from "./gamify-ui.js";
 import { consolidateWithLlm, extractDeepDeltaWithLlm, getCustomRuleSet, saveInboxDraft } from "./harvest.js";
 import { lang, t } from "./i18n.js";
-import { dismissMany, promoteBlockDirect } from "./inbox.js";
+import { dismissMany, promoteBlockDirect, queueTutorItem } from "./inbox.js";
 import { allCards } from "./pool.js";
 import { hasTutorCredentials } from "./tutor-llm.js";
-import { copyTutorPrompt, undoNotice } from "./ui-shared.js";
+import { bindDraftKeys, buildCardTutorPrompt, copyTutorPrompt, dispatchToTutor, getTutorDelegator, undoNotice } from "./ui-shared.js";
 import { trimSlashes } from "./utils.js";
+
+export async function queueWalkCard(view, it, reason) {
+    const p = view.plugin;
+    const res = await queueTutorItem(p, { text: it.text, src: `${it.file.path}#L${it.line + 1}`, reason, todayIso: p.tracker.businessDay() });
+    if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return false; }
+    p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+    for (const v of p.views()) v.updateGoal();
+    undoNotice(t("queuedTutorMsg"), async () => {
+        const ok = await res.undo();
+        if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); for (const v of p.views()) v.updateGoal(); }
+        return ok;
+    });
+    return true;
+}
+
+export async function triggerMarkHelped(view, it, cardEl, anchorEl, { badgeEl = null, onChanged = null } = {}) {
+    const p = view.plugin;
+    const res = await logHelpedCard(p, it, p.tracker.businessDay());
+    if (!res.ok) return false;
+    await onChanged?.();
+    recordSessionHelped(view.recap, 1);
+    p.recordDayPlay((dp) => recordDayCount(dp, "helped", 1));
+    for (const v of p.views()) v.updateGoal();
+    playTriageFx(view, anchorEl || cardEl, "star");
+    if (p.isPlayMode()) {
+        if (cardEl) flashCardSweep(cardEl);
+        if (badgeEl) FX.pulsePill(badgeEl);
+    }
+    undoNotice(t("markedHelpedMsg"), async () => {
+        const ok = await res.undo();
+        if (ok) {
+            await onChanged?.();
+            recordSessionHelped(view.recap, -1);
+            p.recordDayPlay((dp) => recordDayCount(dp, "helped", -1));
+            for (const v of p.views()) v.updateGoal();
+        }
+        return ok;
+    });
+    return true;
+}
+
+export function renderLeechBar(view, cardEl, st, onUncard) {
+    cardEl.querySelector(".cw-leech")?.remove();
+    const p = view.plugin, lt = Math.max(0, Number(p.settings.leechThreshold) || 0), lapses = Number(st.card?.lapses) || 0;
+    if (!st.revealed || st.answered || !lt || lapses < lt) return;
+    const bar = cardEl.createDiv({ cls: "cw-leech" });
+    bar.createSpan({ cls: "cw-leech-msg", text: t(p.isPlayMode() ? "leechPlayMsg" : "leechMsg", { n: lapses }) });
+    const btns = bar.createSpan({ cls: "cw-leech-btns" });
+    btns.createEl("button", { text: t("copyTutor") }).onclick = async (evt) => {
+        evt.stopPropagation();
+        const r = evt.currentTarget.getBoundingClientRect();
+        if (await copyTutorPrompt(buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) tryResolveLeech(view, cardEl, st, r);
+    };
+    if (getTutorDelegator(p)) {
+        btns.createEl("button", { text: t("dispatchTutor") }).onclick = async (evt) => {
+            evt.stopPropagation();
+            const r = evt.currentTarget.getBoundingClientRect();
+            if (await dispatchToTutor(view, st.it, buildCardTutorPrompt(st.it, t("leechMsg", { n: lapses })))) tryResolveLeech(view, cardEl, st, r);
+        };
+    }
+    if (trimSlashes(p.settings.inboxFolder || "")) {
+        btns.createEl("button", { text: t("queueTutorShort") }).onclick = async (evt) => {
+            evt.stopPropagation();
+            const r = evt.currentTarget.getBoundingClientRect();
+            if (await queueWalkCard(view, st.it, t("leechMsg", { n: lapses }))) tryResolveLeech(view, cardEl, st, r);
+        };
+    }
+    if (p.scheduler.canSuspendCard && st.card?.cardId) {
+        btns.createEl("button", { text: t("suspendOne") }).onclick = async (evt) => {
+            evt.stopPropagation();
+            const r = evt.currentTarget.getBoundingClientRect();
+            try {
+                const res = await p.scheduler.suspendCard(st.card.cardId);
+                if (!p.scheduler.isLocal()) p.sync.snapSoon();
+                p.recordDayPlay((dp) => recordDayCount(dp, "pruned", 1));
+                tryResolveLeech(view, cardEl, st, r);
+                for (const v of p.views()) v.updateGoal();
+                undoNotice(t("suspendedOne"), async () => {
+                    const ok = await res.undo();
+                    if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "pruned", -1)); for (const v of p.views()) v.updateGoal(); }
+                    return ok;
+                });
+                st.done?.();
+            } catch (e) { new Notice(t("notRecorded", { e: e.message || e })); }
+        };
+    }
+    btns.createEl("button", { text: t("uncardShort") }).onclick = (evt) => { evt.stopPropagation(); onUncard(); };
+}
 
 export function addToMergeBasket(view, it) {
     if (!it) return;
@@ -74,18 +164,21 @@ export function renderInboxQuickAdd(view, sec, todayIso) {
                 const cls = classifyQuestion(raw, { mode: "journal", customRules: getCustomRuleSet(p.settings) });
                 draft = isCard
                     ? normalizeLlmDraft(raw, { src: "", key, seen: 1 }, { coolIso: today, reasonLabel })
-                    : buildTemplateDraft({ text: raw, src: "", key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+                    : buildTemplateDraft({ text: raw, src: "", key, seen: 1, conceptHint: cls?.conceptHint || "", query: cls?.queryHint || "", suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
             }
         }
         addBtn.disabled = true;
+        const rect = addBtn.getBoundingClientRect();
         try {
             const res = await saveInboxDraft(p, draft, { dateIso: today, key });
             if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
             beforeInp.value = ""; afterInp.value = ""; singleInp.value = "";
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, "draft");
             undoNotice(t("harvestSaved", { p: res.path }), async () => {
                 const ok = await res.undo();
-                if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1)); for (const v of p.views()) v.updateGoal(); }
                 view.render();
                 return ok;
             });
@@ -98,19 +191,23 @@ export function renderInboxQuickAdd(view, sec, todayIso) {
     }
 }
 
-export function renderInboxBudgetBar(view, sec, todayIso) {
+export function renderInboxBudgetBar(view, sec, todayIso, hasItems = false) {
     const p = view.plugin, bar = sec.createDiv({ cls: "cw-budget-bar" });
     const info = bar.createSpan({ cls: "cw-budget-info" });
     const budget = Math.max(0, Number(p.settings.inboxWeeklyBudget) || 0);
-    if (budget > 0) {
-        readWeeklyPromotedCount(p, todayIso).then((cnt) => {
-            if (!info.isConnected) return;
-            info.empty();
-            const chip = info.createSpan({ cls: "cw-hint" + (cnt >= budget ? " is-over" : ""), text: t("budgetLabel", { n: cnt, max: budget }) });
-            if (cnt >= budget) chip.createSpan({ cls: "cw-budget-warn", text: " " + t("budgetFull") });
-        });
-    }
+    readAlphaSummary(p, todayIso).then(({ weeklyPromoted, totalHelped }) => {
+        if (!info.isConnected) return;
+        info.empty();
+        if (budget > 0) {
+            const chip = info.createSpan({ cls: "cw-hint" + (weeklyPromoted >= budget ? " is-over" : ""), text: t("budgetLabel", { n: weeklyPromoted, max: budget }) });
+            if (weeklyPromoted >= budget) chip.createSpan({ cls: "cw-budget-warn", text: " " + t("budgetFull") });
+        }
+        if (totalHelped > 0) {
+            info.createSpan({ cls: "cw-alpha-chip cw-alpha-total", text: t("alphaHitChip", { n: totalHelped }) });
+        }
+    });
     const right = bar.createSpan({ cls: "cw-budget-acts" });
+    if (hasItems && !p.mobile) right.createSpan({ cls: "cw-hint cw-inbox-keys", text: t("inboxKeysHint") });
     const basketCount = view._mergeCards?.length || 0;
     const mLabel = t(view._mergeMode ? "mergeCancelBtn" : "mergeToggleBtn") + (!view._mergeMode && basketCount ? ` (${basketCount})` : "");
     right.createEl("button", { text: mLabel, cls: "cw-btn-quiet" + (view._mergeMode ? " is-active" : "") }).onclick = () => {
@@ -129,8 +226,10 @@ export function renderPasteExtractBox(view, box, todayIso) {
     const coolIso = shiftIsoDay(todayIso, 1), inboxFolder = trimSlashes(p.settings.inboxFolder || "") || "Card Inbox";
     const lc = lang();
 
+    let primaryBtn = null;
     if (hasTutorCredentials(p.settings)) {
         const aiBtn = acts.createEl("button", { text: t("pasteDeepAiBtn"), cls: "mod-cta" });
+        primaryBtn = aiBtn;
         aiBtn.onclick = async () => {
             const raw = ta.value.trim();
             if (!raw) { new Notice(t("pasteEmpty")); return; }
@@ -146,6 +245,7 @@ export function renderPasteExtractBox(view, box, todayIso) {
     }
 
     const locBtn = acts.createEl("button", { text: t("pasteLocalBtn"), cls: hasTutorCredentials(p.settings) ? "" : "mod-cta" });
+    if (!primaryBtn) primaryBtn = locBtn;
     locBtn.onclick = async () => {
         const raw = ta.value.trim();
         if (!raw) { new Notice(t("pasteEmpty")); return; }
@@ -169,6 +269,7 @@ export function renderPasteExtractBox(view, box, todayIso) {
         if (!raw) { new Notice(t("pasteEmpty")); return; }
         copyTutorPrompt(buildDeepDeltaPrompt(redactText(raw, 12000), { langCode: lc, coolIso, inboxFolder }));
     };
+    bindDraftKeys(ta, { onSubmit: () => primaryBtn?.click(), onCancel: () => { view._pasteOpen = false; view.render(); } });
 
     const aiCards = view._pasteAiCards || [];
     if (!aiCards.length) return;
@@ -183,6 +284,7 @@ export function renderPasteExtractBox(view, box, todayIso) {
     const saveAll = out.createEl("button", { text: t("pasteSaveAll"), cls: "mod-cta" });
     saveAll.onclick = async () => {
         saveAll.disabled = true;
+        const rect = saveAll.getBoundingClientRect();
         const undos = [];
         let targetPath = "", lastErr = "", lastPath = "";
         try {
@@ -197,11 +299,13 @@ export function renderPasteExtractBox(view, box, todayIso) {
                 return;
             }
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", undos.length));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, "draft");
             view._pasteAiCards = [];
             undoNotice(t("harvestSaved", { p: targetPath }), async () => {
                 let ok = true;
                 for (const fn of [...undos].reverse()) if (!(await fn())) ok = false;
-                if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length));
+                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length)); for (const v of p.views()) v.updateGoal(); }
                 view.render();
                 return ok;
             });
@@ -265,9 +369,10 @@ export function renderMergePanel(view, sec, drafts, todayIso) {
     const commitRow = box.createDiv({ cls: "cw-actions" });
     const saveBtn = commitRow.createEl("button", { text: t("harvestSave") });
     const promBtn = commitRow.createEl("button", { text: t("harvestPromoteNow"), cls: "mod-cta" });
-    const runCommit = async (direct) => {
+    const runCommit = async (direct, btn) => {
         if (saveBtn.disabled || promBtn.disabled) return;
         saveBtn.disabled = true; promBtn.disabled = true;
+        const rect = btn.getBoundingClientRect();
         try {
             const undos = [], key = parseCwMeta(ta.value).key || deltaKey(`merge\n${ta.value}`);
             const res = direct
@@ -291,11 +396,13 @@ export function renderMergePanel(view, sec, drafts, todayIso) {
                 }
             }
             p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
+            for (const v of p.views()) v.updateGoal();
+            playTriageFx(view, rect, direct ? "promote" : "draft");
             view._mergeCards = []; view._mergeDraftIds?.clear(); view._mergePreview = ""; view._mergeMode = false;
             undoNotice(t("mergeDoneMsg"), async () => {
                 let ok = true;
                 for (const fn of [...undos].reverse()) if (!(await fn())) ok = false;
-                if (ok) p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -1));
+                if (ok) { p.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", -undos.length)); for (const v of p.views()) v.updateGoal(); }
                 view.render();
                 return ok;
             });
@@ -305,6 +412,10 @@ export function renderMergePanel(view, sec, drafts, todayIso) {
             if (promBtn.isConnected) promBtn.disabled = false;
         }
     };
-    saveBtn.onclick = () => runCommit(false);
-    promBtn.onclick = () => runCommit(true);
+    saveBtn.onclick = () => runCommit(false, saveBtn);
+    promBtn.onclick = () => runCommit(true, promBtn);
+    bindDraftKeys(ta, {
+        onSubmit: () => promBtn.click(),
+        onCancel: () => { view._mergeMode = false; view._mergeDraftIds?.clear(); view._mergePreview = ""; view.render(); },
+    });
 }

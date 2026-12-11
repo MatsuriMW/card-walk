@@ -8,6 +8,7 @@ import {
     canBurnCard,
     crossedStage,
     flowPitchStep,
+    goalMilestone,
     normalizeFxPack,
     pickAnswerFx,
     recordDayAnswer,
@@ -18,12 +19,14 @@ import {
 } from "./gamify.js";
 import { applyCardFrames, flashCardSweep, stageLabel, tryResolveLeech } from "./gamify-ui.js";
 import { t } from "./i18n.js";
+import { renderLeechBar, triggerMarkHelped } from "./inbox-tools.js";
 import { clearInterlude, maybeShowInterlude } from "./interlude.js";
 import { attachFocusSwipe } from "./swipe.js";
-import { renderLeechBar, showWalkCardMenu } from "./triage-view.js";
+import { showWalkCardMenu } from "./triage-view.js";
 import { openCardTutor } from "./tutor-chat.js";
 import { resolveTutorEngine } from "./tutor-llm.js";
 import { bindInternalLinks, getTutorDelegator, undoNotice } from "./ui-shared.js";
+import { trimSlashes } from "./utils.js";
 
 function createCardState(it, prev, full, hidden, done) {
     return { revealed: !!prev || hidden === full, answered: !!prev, level: null, card: null, reviewable: false, reverse: false, it, goal: !!it.again, done };
@@ -40,13 +43,22 @@ export function renderWalkCard(view, parent, it, depth) {
     if (it.type) metaEl.createSpan({ cls: "cw-type-badge", text: it.type });
     const helpedBadge = metaEl.createSpan({ cls: "cw-helped-badge" });
     helpedBadge.setCssStyles({ display: "none" });
+    let helpedCnt = 0;
+    const paintStarBtns = () => {
+        for (const sb of c.querySelectorAll(".cw-star-btn")) {
+            sb.setText(helpedCnt > 0 ? `★ ${helpedCnt}` : "★");
+            sb.toggleClass("is-lit", helpedCnt > 0);
+        }
+    };
     const refreshHelped = () => readHelpedCount(p, it).then((cnt) => {
+        helpedCnt = cnt;
         if (!helpedBadge.isConnected) return;
         helpedBadge.setCssStyles({ display: cnt > 0 ? "" : "none" });
         if (cnt > 0) {
             helpedBadge.setText(`★ ${cnt}`);
             helpedBadge.setAttr("aria-label", t("helpedBadgeTip", { n: cnt }));
         }
+        paintStarBtns();
     });
     refreshHelped();
     const bc = it.ctx?.length ? c.createDiv({ cls: "cw-crumbs" }) : null, body = c.createDiv({ cls: "cw-text cw-md markdown-rendered" });
@@ -68,6 +80,21 @@ export function renderWalkCard(view, parent, it, depth) {
             attr: { "aria-label": t(eng === "agent-deck" ? "tutorBtnDeckTip" : "tutorBtnChatTip") },
         });
         tb.onclick = (evt) => { evt.stopPropagation(); openCardTutor(view, c, st, tb); };
+    };
+    const makeStarBtn = (target) => {
+        if (!trimSlashes(p.settings.inboxFolder || "")) return;
+        const sb = target.createEl("button", {
+            text: helpedCnt > 0 ? `★ ${helpedCnt}` : "★",
+            cls: "cw-star-btn cw-btn-quiet" + (helpedCnt > 0 ? " is-lit" : ""),
+            attr: { "aria-label": t("starShortTip") },
+        });
+        sb.onclick = async (evt) => {
+            evt.stopPropagation();
+            if (sb.disabled) return;
+            sb.disabled = true;
+            try { await triggerMarkHelped(view, it, c, sb, { badgeEl: helpedBadge, onChanged: refreshHelped }); }
+            finally { if (sb.isConnected) sb.disabled = false; }
+        };
     };
     const lateOf = () => view.lastLate?.get(p.scheduler.noteKey(it)) || 0;
     const leechLimit = () => Math.max(0, Number(p.settings.leechThreshold) || 0);
@@ -107,6 +134,13 @@ export function renderWalkCard(view, parent, it, depth) {
         if (st.level == null) return;
         bc.createSpan({ cls: "cw-crumb cw-crumb-fold", text: t("fold") }).onclick = (evt) => { evt.stopPropagation(); st.level = null; crumbs(); paint(); };
     };
+    const cycleCrumb = () => {
+        if (!it.ctx?.length) return false;
+        st.level = st.level == null ? it.ctx.length - 1 : (st.level > 0 ? st.level - 1 : null);
+        if (st.level != null) p.recordDayPlay((dp) => recordDayCount(dp, "ctxExpanded", 1));
+        crumbs(); paint();
+        return true;
+    };
     crumbs(); paint();
     st.onReplace = (nextText) => {
         it.text = nextText;
@@ -117,14 +151,16 @@ export function renderWalkCard(view, parent, it, depth) {
         paint();
     };
     if (prev) {
-        c.cwState = { st, refill: () => {}, refreshMode: refreshFrames };
+        c.cwState = { st, refill: () => {}, refreshMode: refreshFrames, cycleCrumb };
         refreshFrames();
         const foot = c.createDiv({ cls: "cw-prev-foot" });
         foot.createDiv({ cls: "cw-anki is-done", text: `${t("ease" + prev.ease)} · ${prev.label}` });
-        makeTutorBtn(foot);
+        const fBtns = foot.createSpan({ cls: "cw-prev-btns" });
+        makeStarBtn(fBtns);
+        makeTutorBtn(fBtns);
         c.addEventListener("mousedown", () => view.select(c));
         c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
-        c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped }));
+        c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, null, c, { onHelped: refreshHelped, helpedBadge }));
         return c;
     }
 
@@ -166,18 +202,12 @@ export function renderWalkCard(view, parent, it, depth) {
             p.recordDayPlay((dp) => recordDayCount(dp, "burned", 1));
             const pack = normalizeFxPack(p.settings.fxPack), vol = fxVol(p.settings);
             if (p.settings.fxSound) FX.burn(vol, pack);
-            if (p.settings.fxAnim) {
-                FX.burst(rect, true, true, "burn");
-                FX.float(rect, t("burnFloat"), "is-burn");
-                FX.cardReact(c, "big");
-            }
+            if (p.settings.fxAnim) { FX.burst(rect, true, true, "burn"); FX.float(rect, t("burnFloat"), "is-burn"); FX.cardReact(c, "big"); }
             tryResolveLeech(view, c, st, rect, 260);
             for (const v of p.views()) v.updateGoal();
             if (p.settings.fxAnim) {
                 const target = view.goalEl?.querySelector(".cw-trail-walker, .cw-trail-lamp, .cw-goal-text");
-                if (target?.isConnected) {
-                    FX.sparkTo(rect, target.getBoundingClientRect(), { color: "#e5a93c", gold: true, onArrive: () => FX.hopWalker(view.goalEl) });
-                }
+                if (target?.isConnected) FX.sparkTo(rect, target.getBoundingClientRect(), { color: "#e5a93c", gold: true, onArrive: () => FX.hopWalker(view.goalEl) });
             }
             flashCardSweep(c);
             undoNotice(t("burnedOne"), async () => {
@@ -195,7 +225,6 @@ export function renderWalkCard(view, parent, it, depth) {
             new Notice(t("notRecorded", { e: e.message || e }));
         }
     };
-    const appendTutorBtn = () => makeTutorBtn(row);
     const syncScenarioBtn = () => {
         if (st.answered || !st.card || stageOf(st.card.interval, st.card.queue ?? 2).id < 2 || Number(st.card.interval) < MATURE_SCENARIO_MIN_DAYS || row.querySelector(".cw-scenario-btn")) return;
         const sb = row.createEl("button", { text: t("scenarioBtn"), cls: "cw-scenario-btn cw-btn-quiet", attr: { "aria-label": t("scenarioTip") } });
@@ -212,21 +241,26 @@ export function renderWalkCard(view, parent, it, depth) {
             const bb = row.createEl("button", { text: t("burnBtn"), cls: "cw-burn-btn", attr: { "aria-label": t("burnTip") } });
             bb.onclick = (evt) => { evt.stopPropagation(); doBurn(bb); };
         }
-        appendTutorBtn();
+        makeTutorBtn(row);
         syncScenarioBtn();
+        makeStarBtn(row);
         const ub = row.createEl("button", { text: "⌫", cls: "cw-uncard-btn", attr: { "aria-label": t("uncardShort") } });
         ub.onclick = (evt) => { evt.stopPropagation(); doUncard(); };
         renderLeechBar(view, c, st, doUncard);
     };
     const reveal = () => {
+        if (st.revealed) return;
         st.revealed = true; paint();
         if (p.settings.fxSound) FX.reveal(fxVol(p.settings), packNow());
         p.tracker.spend(st); p.tracker.tick(st, "look"); syncButtons();
         if (p.isPlayMode() && p.settings.fxAnim) FX.cardReveal(c, body, row);
     };
     if (hiddenOf(null, false) !== full) {
-        row.createEl("button", { text: t("reveal"), cls: "cw-reveal" }).onclick = (evt) => { evt.stopPropagation(); reveal(); };
-        appendTutorBtn();
+        const rb = row.createEl("button", { cls: "cw-reveal" });
+        rb.createSpan({ text: t("reveal") });
+        if (!p.mobile) rb.createEl("kbd", { cls: "cw-kbd", text: "␣" });
+        rb.onclick = (evt) => { evt.stopPropagation(); reveal(); };
+        makeTutorBtn(row);
     } else syncButtons();
 
     const refill = async () => {
@@ -247,27 +281,32 @@ export function renderWalkCard(view, parent, it, depth) {
         st.reviewable = !!res.reviewable;
         statusEl.setText(res.statusText);
         statusEl.toggleClass("is-off", !!res.off);
-        refreshFrames();
-        syncButtons();
-        syncScenarioBtn();
+        refreshFrames(); syncButtons(); syncScenarioBtn();
     };
-    const refreshMode = () => { refreshFrames(); syncButtons(); };
-    c.cwState = { st, refill, refreshMode };
+    c.cwState = { st, refill, refreshMode: () => { refreshFrames(); syncButtons(); }, cycleCrumb };
     refreshFrames();
     if (statusEl) refill();
     attachFocusSwipe(view, c, st);
-    c.addEventListener("mousedown", () => view.select(c));
-    c.onclick = (evt) => { if (Keymap.isModEvent(evt)) openAt(view.app, it.file, it.line, evt); };
-    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped }));
+    let downPt = null;
+    c.addEventListener("mousedown", (evt) => { downPt = { x: evt.clientX, y: evt.clientY }; view.select(c); });
+    c.onclick = (evt) => {
+        if (Keymap.isModEvent(evt)) { openAt(view.app, it.file, it.line, evt); return; }
+        if (st.revealed || st.answered || (view.focus.focused && c.hasClass("is-swiping"))) return;
+        if (typeof evt.target?.closest === "function" && evt.target.closest("a, button, input, textarea, select, .cw-crumbs, .cw-tutor-drawer")) return;
+        const moved = downPt ? Math.hypot(evt.clientX - downPt.x, evt.clientY - downPt.y) : 0;
+        if (moved < 6 && window.getSelection?.()?.isCollapsed !== false) reveal();
+    };
+    c.addEventListener("contextmenu", (evt) => showWalkCardMenu(view, evt, it, st, doUncard, c, { onRetireObsolete: doRetireObsolete, onHelped: refreshHelped, helpedBadge }));
     return c;
 }
 
 function answerButtons(view, row, el, st, cardEl) {
-    const p = view.plugin;
-    const eases = p.settings.simpleRating ? [1, 3] : [1, 2, 3, 4];
+    const p = view.plugin, eases = p.settings.simpleRating ? [1, 3] : [1, 2, 3, 4];
     for (const ease of eases) {
         const b = row.createEl("button", { cls: `cw-ease is-${ease}` });
-        b.createSpan({ text: p.settings.simpleRating ? t(ease === 1 ? "simpleAgain" : "simpleGood") : t("ease" + ease) });
+        const top = b.createSpan({ cls: "cw-ease-top" });
+        top.createSpan({ text: p.settings.simpleRating ? t(ease === 1 ? "simpleAgain" : "simpleGood") : t("ease" + ease) });
+        if (!p.mobile) top.createEl("kbd", { cls: "cw-kbd", text: ease === 3 && p.settings.simpleRating ? "␣" : String(ease) });
         const ivlHint = st.card?._preview?.[ease];
         if (ivlHint) b.createSpan({ cls: "cw-ease-ivl", text: ivlHint });
         b.onclick = async (evt) => {
@@ -305,26 +344,17 @@ function answerButtons(view, row, el, st, cardEl) {
                 if (trackPlay) {
                     const subj = !st.it.lang && p.subjects.list().length ? p.subjects.of(st.it) : "";
                     const title = plain(cardMd(st.it.text).split("\n")[0]);
-                    const ansInfo = {
-                        rescued, majorMilestone: !!stageHit?.major, subject: subj,
-                        prevIvl: effPrev, at: st.it.at || 0, lateTier,
-                        title, path: st.it.file.path, line: st.it.line,
-                    };
+                    const ansInfo = { rescued, majorMilestone: !!stageHit?.major, subject: subj, prevIvl: effPrev, at: st.it.at || 0, lateTier, title, path: st.it.file.path, line: st.it.line };
                     recordSessionAnswer(view.recap, { ms: st.ms || 0, ...ansInfo });
-                    p.recordDayPlay((dp) => recordDayAnswer(dp, {
-                        ...ansInfo, focused: !!view.focus.focused,
-                        reunion: (effPrev != null && Number(effPrev) >= 30) || lateTier >= 2,
-                    }));
+                    p.recordDayPlay((dp) => recordDayAnswer(dp, { ...ansInfo, focused: !!view.focus.focused, reunion: (effPrev != null && Number(effPrev) >= 30) || lateTier >= 2 }));
                 }
                 const vol = fxVol(p.settings), good = ease >= 3;
                 let hasAnswerFloat = false;
                 const isBig = !!(isPlay && (stageHit?.major || rescued || ghostCleared));
                 if (isPlay) {
                     const pack = normalizeFxPack(p.settings.fxPack), flowRes = view.advanceFlow();
-                    const fx = pickAnswerFx({
-                        goalRecent: Date.now() - (view.lastGoalFxAt || 0) < GOAL_FX_SUPPRESS_MS,
-                        stageHit, rescued, ghostCleared, tieredUp: flowRes.tieredUp, ease,
-                    });
+                    const goalRecent = Date.now() - (view.lastGoalFxAt || 0) < GOAL_FX_SUPPRESS_MS;
+                    const fx = pickAnswerFx({ goalRecent, stageHit, rescued, ghostCleared, tieredUp: flowRes.tieredUp, ease });
                     if (p.settings.fxSound && fx.sound !== "none") {
                         if (fx.sound === "milestone") FX.milestone(vol, pack);
                         else if (fx.sound === "rescue") FX.rescue(vol, pack);
@@ -341,6 +371,7 @@ function answerButtons(view, row, el, st, cardEl) {
                         if (stageHit?.major) { FX.float(rect, `${stageLabel(stageHit.from.id)} → ${stageLabel(stageHit.to.id)}`, "is-milestone"); hasAnswerFloat = true; }
                         else if (rescued) { FX.float(rect, t("rescuedFloat"), "is-rescue"); hasAnswerFloat = true; }
                         else if (flowRes.tieredUp) { FX.float(rect, t("flowUp", { n: flowRes.count }), "is-flow"); hasAnswerFloat = true; }
+                        else if (ease === 4) { FX.float(rect, t("easyFloat"), "is-flow"); hasAnswerFloat = true; }
                     }
                     if (stageHit?.major) flashCardSweep(cardEl);
                 } else {
@@ -351,29 +382,38 @@ function answerButtons(view, row, el, st, cardEl) {
                     cardEl.querySelectorAll(".cw-ghost-dot").forEach((d) => d.addClass("is-lit"));
                     if (isPlay && p.settings.fxAnim) {
                         const popGhost = () => FX.float(rect, t("ghostClearedFloat"), "is-rescue");
-                        if (hasAnswerFloat) setTimeout(popGhost, 260);
-                        else popGhost();
+                        if (hasAnswerFloat) setTimeout(popGhost, 260); else popGhost();
                         hasAnswerFloat = true;
                     }
                 }
                 if (ease >= 3) tryResolveLeech(view, cardEl, st, rect, hasAnswerFloat ? 260 : 0);
                 if (trackPlay) for (const v of p.views()) v.updateGoal();
-                if (isPlay && p.settings.fxAnim && !swiped) {
+                if (isPlay) {
+                    FX.pulsePill(view.goalEl?.querySelector(".cw-flow-pill"));
                     const doneNow = p.tracker.goalDone(), goalNow = p.tracker.goalTarget();
-                    const target = view.goalEl?.querySelector(doneNow >= goalNow ? ".cw-trail-lamp" : ".cw-trail-walker")
-                        || view.goalEl?.querySelector(".cw-goal-text");
-                    if (target?.isConnected) {
-                        const color = ease === 1 ? "#e0a53c" : ease === 4 ? "#48dbfb" : isBig ? "#ffd166" : "#5cc495";
-                        FX.sparkTo(rect, target.getBoundingClientRect(), { color, gold: isBig, onArrive: () => FX.hopWalker(view.goalEl) });
+                    const gm = goalMilestone(doneNow, goalNow);
+                    if (gm && view._lastMilestoneDone !== doneNow) {
+                        view._lastMilestoneDone = doneNow;
+                        const anchor = view.goalEl?.querySelector(".cw-trail-walker, .cw-trail-lamp, .cw-goal-text");
+                        if (p.settings.fxSound && gm === "halfway" && Date.now() - (view.lastGoalFxAt || 0) >= GOAL_FX_SUPPRESS_MS) {
+                            setTimeout(() => FX.halfway(vol, normalizeFxPack(p.settings.fxPack)), 160);
+                        }
+                        if (p.settings.fxAnim && anchor?.isConnected) {
+                            FX.float(anchor.getBoundingClientRect(), t(gm === "lastOne" ? "lastOneFloat" : "halfwayFloat"), gm === "lastOne" ? "is-milestone" : "is-flow");
+                        }
+                    }
+                    if (p.settings.fxAnim && !swiped) {
+                        const target = view.goalEl?.querySelector(doneNow >= goalNow ? ".cw-trail-lamp" : ".cw-trail-walker") || view.goalEl?.querySelector(".cw-goal-text");
+                        if (target?.isConnected) {
+                            const color = ease === 1 ? "#e0a53c" : ease === 4 ? "#48dbfb" : isBig ? "#ffd166" : "#5cc495";
+                            FX.sparkTo(rect, target.getBoundingClientRect(), { color, gold: isBig, onArrive: () => FX.hopWalker(view.goalEl) });
+                        }
                     }
                 }
                 maybeShowInterlude(view);
                 const delay = swiped ? 120 : !isPlay ? 900 : isBig ? 880 : ease === 1 ? 640 : 520;
                 setTimeout(() => {
-                    if (st.tutorEl?.isConnected && !st.tutorEl.hasClass("is-hidden")) {
-                        st.deferredDone = true;
-                        return;
-                    }
+                    if (st.tutorEl?.isConnected && !st.tutorEl.hasClass("is-hidden")) { st.deferredDone = true; return; }
                     st.done?.(swiped ? { skipFlipOut: true } : undefined);
                 }, delay);
                 if (res.checkDuration && (await res.checkDuration())) el.setText(el.getText() + t("durWarn"));

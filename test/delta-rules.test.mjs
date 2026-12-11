@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+    ALPHA_TOPIC_BONUS,
     BELIEF_UPDATE_RE,
     TASTE_CHECK_RE,
+    buildAlphaProfile,
     buildBeliefTemplate,
     buildConsolidatePrompt,
     buildConsolidateTemplate,
@@ -18,6 +20,7 @@ import {
     parseMultiDraftReply,
     rankAndDedupeCandidates,
     redactText,
+    scoreAlphaSignal,
     splitBeliefArrow,
 } from "../src/delta.js";
 
@@ -141,4 +144,44 @@ test("extractPastedChatCandidates, belief templates, multi-draft parser, consoli
 
     const promoRaw = "---\nprivate: true\n---\n- 2026-12-01 `k1`\n- 2026-12-04 `k2`\n- 2026-12-09 `k3`\n";
     assert.equal(countRecentEntries(promoRaw, "2026-12-03", "2026-12-09"), 2);
+});
+
+test("buildAlphaProfile and scoreAlphaSignal boost _helped topics and filter/deprioritize [obsolete] without penalizing [merged] or P0/btw", () => {
+    const helpedRaw = [
+        "---",
+        "private: true",
+        "---",
+        "- 2026-12-07 `hk1` [[Redis]] · Concepts/Redis.md#L10",
+        "- 2026-12-08 `hk2` [[ Tech/Redis | Redis缓存 ]] · Concepts/Redis.md#L22",
+    ].join("\n");
+    const retiredRaw = [
+        "---",
+        "private: true",
+        "---",
+        "- 2026-12-06 `obs1` [obsolete] [[Webpack4]] · Old/Build.md#L4",
+        "- 2026-12-06 `mrg1` [merged] [[CSS]] · Notes/CSS.md#L8",
+        "- 2026-12-07 `hk1` [obsolete] [[Redis]] · Concepts/Redis.md#L10",
+    ].join("\n");
+
+    const prof = buildAlphaProfile(helpedRaw, retiredRaw);
+    assert.equal(prof.helpedTopics.get("redis"), 2);
+    assert.equal(prof.obsoleteKeys.has("obs1"), true);
+    assert.equal(prof.obsoleteKeys.has("mrg1"), false, "[merged] key must not be treated as obsolete");
+    assert.equal(prof.obsoleteKeys.has("hk1"), false, "helped key takes precedence over obsolete");
+    assert.equal(prof.obsoleteTopics.has("webpack4"), true);
+    assert.equal(prof.obsoleteTopics.has("redis"), false);
+
+    // 2 helped hits -> ALPHA_TOPIC_BONUS (12) + 3 = 15
+    const hitSig = scoreAlphaSignal({ tier: "P1", isBtw: false, projects: ["Redis"], query: "HSETNX", text: "为什么用 HSETNX？" }, prof);
+    assert.equal(hitSig.bonus, ALPHA_TOPIC_BONUS + 3);
+    assert.equal(hitSig.helpedHits, 2);
+
+    // Non-P0, non-btw obsolete topic gets -10 penalty
+    const obsP1 = scoreAlphaSignal({ tier: "P1", isBtw: false, projects: [], query: "Webpack4", text: "[[Webpack4]] 为什么慢？" }, prof);
+    assert.equal(obsP1.bonus, -10);
+    assert.equal(obsP1.obsolete, true);
+
+    // P0 or /btw on obsolete topic is NOT penalized
+    assert.equal(scoreAlphaSignal({ tier: "P0", isBtw: false, projects: ["Webpack4"], query: "loader", text: "什么是 loader？" }, prof).bonus, 0);
+    assert.equal(scoreAlphaSignal({ tier: "P1", isBtw: true, projects: ["Webpack4"], query: "loader", text: "为什么用 loader？" }, prof).bonus, 0);
 });

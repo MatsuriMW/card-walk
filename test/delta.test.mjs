@@ -245,6 +245,26 @@ test("buildTemplateDraft, normalizeLlmDraft, and parseSrcRef maintain Cognitive 
 
     const ref = parseSrcRef("dsh:sess-1#R2");
     assert.deepEqual(ref, { kind: "session", client: "dsh", sid: "sess-1", loc: "R2", raw: "dsh:sess-1#R2" });
+
+    // Wikilink hygiene: preserve existing [[link]], promote clean conceptHint, avoid phantom sentence links
+    const hasLinkDraft = buildTemplateDraft({
+        key: "k2", src: "日记/2026-12-09.md#L1", text: "[[Redis]] 为什么用 HSETNX 而不是 SETNX？",
+        query: "Redis 为什么用 HSETNX", answer: "原子防覆写", suggestedType: "#ct/contrast",
+    });
+    assert.match(hasLinkDraft, /^- \[\[Redis\]\] 为什么用 HSETNX/);
+    assert.equal((hasLinkDraft.match(/\[\[/g) || []).length, 1);
+
+    const hintDraft = buildTemplateDraft({
+        key: "k3", src: "日记/2026-12-09.md#L2", text: "什么是幂等性？",
+        conceptHint: "幂等性", query: "幂等性", answer: "多次执行与单次一致", suggestedType: "#ct/term",
+    });
+    assert.match(hintDraft, /^- \[\[幂等性\]\] 什么是幂等性？/);
+
+    const clauseDraft = buildTemplateDraft({
+        key: "k4", src: "日记/2026-12-09.md#L3", text: "为什么重试机制在大流量下会引发雪崩效应？",
+        conceptHint: "", query: "为什么重试机制在大流量下会引发雪崩效应", answer: "放大上游请求负载", suggestedType: "#ct/contrast",
+    });
+    assert.match(clauseDraft, /^- 为什么重试机制在大流量下会引发雪崩效应？ #ct\/contrast #card/);
 });
 
 test("extractJournalCandidates skips agent-deck 💡 旁问 lines while preserving handwritten 💡 ideas", () => {
@@ -298,4 +318,60 @@ test("extractJournalCandidates captures indented answers, enforces block-level p
     const dedup = rankAndDedupeCandidates(cands, { promotedKeys: new Set([cands[0].key]) });
     assert.equal(dedup.stats.skippedPromoted, 1);
     assert.equal(dedup.candidates.some((c) => c.key === cands[0].key), false);
+});
+
+test("parseDreamMemoryCandidate extracts multi-line answer body and extractJournalCandidates markerOnly harvests Agent Deck done markers", () => {
+    const dream = parseDreamMemoryCandidate(
+        "Agent Deck/记忆/refuted-put.md",
+        [
+            "---",
+            "id: mem-put",
+            "kind: lesson",
+            "verdict: refuted",
+            "project: api-core",
+            "createdAt: 2026-12-08",
+            "---",
+            "原以为 PUT 支持缺省字段局部更新",
+            "## 证据",
+            "- 实际 RFC 规定 PUT 是目标资源完整替换，漏传字段会被置空",
+            "- 局部更新应使用 PATCH 并明确 null 语义",
+        ].join("\n"),
+        { memoryStart: "2026-11-25", endDate: "2026-12-08" },
+    );
+    assert.ok(dream);
+    assert.equal(dream.tier, "P0");
+    assert.equal(dream.text, "原以为 PUT 支持缺省字段局部更新");
+    assert.match(dream.answer, /PUT 是目标资源完整替换/);
+    assert.match(dream.answer, /局部更新应使用 PATCH/);
+    assert.doesNotMatch(dream.answer, /## 证据/);
+
+    const privDream = parseDreamMemoryCandidate(
+        "Agent Deck/记忆/priv.md",
+        "---\nid: m-p\nkind: lesson\nverdict: refuted\ncreatedAt: 2026-12-08\n---\n原以为 [[私密日记]] 不会同步\n- 实际会",
+        { memoryStart: "2026-11-25", endDate: "2026-12-08", privateRe: /\[\[私密日记\]\]/ },
+    );
+    assert.equal(privDream, null);
+
+    const doneMd = [
+        "# 已完成任务",
+        "## 2026-12-01",
+        "- Pin: 过期窗口手标不应在 1d 扫入",
+        "## 2026-12-08",
+        "- DONE 🤖 10:00-10:20 **card-walk -> 普通任务为什么不该在 markerOnly 被扫入？**",
+        "- 📌 Web Audio GainNode 必须先 setValueAtTime 再 exponentialRamp",
+        "  - 否则从 0 指数爬升会抛异常或爆音",
+        "- 术语更正：HSETNX = 仅在哈希字段不存在时写入",
+    ].join("\n");
+    const doneCands = extractJournalCandidates("Agent Deck/done/已完成任务.md", doneMd, "2026-12-08", {
+        startDate: "2026-12-08",
+        endDate: "2026-12-08",
+        markerOnly: true,
+    });
+    assert.equal(doneCands.length, 2);
+    assert.equal(doneCands[0].source, "deck:done");
+    assert.equal(doneCands[0].suggestedType, "#ct/check");
+    assert.match(doneCands[0].text, /Web Audio GainNode/);
+    assert.match(doneCands[0].answer, /从 0 指数爬升/);
+    assert.equal(doneCands[1].source, "deck:done");
+    assert.equal(doneCands[1].suggestedType, "#ct/correction");
 });

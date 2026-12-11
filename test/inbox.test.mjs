@@ -239,3 +239,37 @@ test("promoteBlockDirect, editDraft, queueTutorItem, and replaceCardBlock suppor
     assert.equal(repEnd.ok, true);
     assert.equal(p._files.get("Notes/Cloze.md").content, "- 用 ==HSETNX== 防覆写\n  - 补充说明 ^blk-end");
 });
+
+test("rapid sequential triage succeeds even after earlier deletions shift line numbers, while ambiguous duplicates fail closed", async () => {
+    const d1 = "- [[Redis]] 草稿一 ==A== <!-- cw:key=r1 -->";
+    const d2 = "- [[HTTP]] 草稿二 ==B== <!-- cw:key=r2 -->";
+    const d3 = "- [[TCP]] 草稿三 ==C== <!-- cw:key=r3 -->";
+    const p = makePlugin({
+        "Card Inbox/2026-12-08.md": `${d1}\n\n${d2}\n\n${d3}`,
+        "日记/2026_12_08.md": "# 今日\n",
+    });
+    const file = p._files.get("Card Inbox/2026-12-08.md").file;
+
+    // Delete d1 (lines 0..1 removed), then immediately promote d2 and defer d3 using pre-render line numbers (2 and 4)
+    const r1 = await dismissDraft(p, { file, line: 0, end: 0, text: d1, meta: { key: "r1" } }, "2026-12-08");
+    assert.equal(r1.ok, true);
+    const r2 = await promoteDraft(p, { file, line: 2, end: 2, text: d2, meta: { key: "r2" } }, "2026-12-08");
+    assert.equal(r2.ok, true);
+    const r3 = await deferDraft(p, { file, line: 4, end: 4, text: d3, meta: { key: "r3", cool: "2026-12-08" } }, "2026-12-08");
+    assert.equal(r3.ok, true);
+    assert.match(p._files.get("Card Inbox/2026-12-08.md").content, /cool=2026-12-09/);
+
+    // Undo in LIFO order restores exact original file
+    assert.equal(await r3.undo(), true);
+    assert.equal(await r2.undo(), true);
+    assert.equal(await r1.undo(), true);
+    assert.equal(p._files.get("Card Inbox/2026-12-08.md").content, `${d1}\n\n${d2}\n\n${d3}`);
+
+    // Ambiguous duplicate without unique key at shifted line fails closed
+    const dupLine = "- 重复草稿 ==X==";
+    const pDup = makePlugin({ "Card Inbox/dup.md": `- 头行\n${dupLine}\n${dupLine}` });
+    const dupFile = pDup._files.get("Card Inbox/dup.md").file;
+    const amb = await dismissDraft(pDup, { file: dupFile, line: 9, end: 9, text: dupLine, meta: {} }, "2026-12-08");
+    assert.equal(amb.ok, false);
+    assert.equal(amb.reason, "changed");
+});

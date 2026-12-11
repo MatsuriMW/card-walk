@@ -12,6 +12,14 @@ export class Notice {
     }
 }
 
+export const Keymap = {
+    isModEvent: (evt) => !!(evt?.metaKey || evt?.ctrlKey),
+};
+
+export const EditorView = {
+    scrollIntoView: () => ({}),
+};
+
 let reqHandler = async () => {
     throw new Error("requestUrl mock not set");
 };

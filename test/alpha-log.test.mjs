@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULTS } from "../src/constants.js";
-import { logHelpedCard, logRetiredCard, readHelpedCount, readWeeklyPromotedCount } from "../src/alpha-log.js";
+import { logHelpedCard, logRetiredCard, readAlphaSummary, readHelpedCount, readWeeklyPromotedCount } from "../src/alpha-log.js";
 
 function makeAlphaPlugin(initial = {}) {
     const files = new Map();
@@ -48,4 +48,9 @@ test("alpha-log records _helped.md, _retired.md, counts weekly promoted, and sup
     assert.match(retired, /\[obsolete\] \[\[Redis\]\] · Concepts\/Redis\.md#L10/);
     assert.equal(await r1.undo(), true);
     assert.doesNotMatch(p._files.get("Card Inbox/_retired.md").content, /\[obsolete\]/);
+
+    await logHelpedCard(p, item, "2026-12-09");
+    await logHelpedCard(p, { file: { path: "Concepts/HTTP.md" }, line: 2, text: "- [[HTTP]] 幂等 #card" }, "2026-12-09");
+    assert.ok(p._internalWriteAt > 0);
+    assert.deepEqual(await readAlphaSummary(p, "2026-12-09"), { weeklyPromoted: 2, totalHelped: 2 });
 });

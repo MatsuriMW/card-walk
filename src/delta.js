@@ -8,6 +8,7 @@ import {
     indexExistingCards,
     matchCustomRule,
     redactText,
+    scoreAlphaSignal,
     tokenize,
 } from "./delta-rules.js";
 
@@ -46,6 +47,7 @@ export const DREAM_AI_CODE_RE = /(?:\b[\w-]+\.(?:js|mjs|ts|py|json|md|css|sh)\b|
 
 export const TERM_FIX_RE = /^(?:术语更正|術語更正)[：:]\s*([^=＝]{1,72})[=＝]\s*(.{2,320})$/;
 export const VERIFY_OK_RE = /^(?:验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:]\s*(.{4,450})$/;
+export const PIN_MARK_RE = /^(?:Pin[：:\s]|📌\s*)(.{4,450})$/i;
 const DIGEST_HEAD_RE = /^\s*-\s+昨天的问题[｜|](.*)$/;
 export const DISMISSED_RE = /^\s*-\s+(\d{4}-\d{2}-\d{2})\s+`([A-Za-z0-9_-]+)`/;
 const INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
@@ -53,7 +55,7 @@ const INTERNAL_ID_RE = /^(?:ad|agy|claude|codex|dsh|cursor|trae|mem)-/i;
 const AI_HEAD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:(?:\[[ xX]\]|TODO|DOING|DONE|PAUSED|TOREVIEW|FAILED|CANCELLED|CANCELED|SUSPENDED)\s+)*(?:\*{0,2}\d{1,2}[:：]\d{2}(?:\s*[-–~～到至]\s*\d{1,2}[:：]\d{2})?\*{0,2}\s+)?🤖(?:\s|$)/i;
 const AI_ROUND_RE = /^\s*(?:[-*+]|\d+[.)])\s+第\d+轮[：:]\s*\*\*任务\*\*[：:]\s*([\s\S]*?)(?:[；;]\s*\*\*结论\*\*[：:]\s*([\s\S]*?))?(?:\s*<!--[\s\S]*?-->)?\s*$/;
 const BTW_LOG_RE = /^\s*(?:[-*+]|\d+[.)])\s+💡\s*(?:旁问|Side Q)[：:]/;
-const EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|(?:术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:])/;
+const EXPLICIT_CHILD_RE = /^\s*(?:[-*+]|\d+[.)])\s+(?:❓(?:\s|$)|📌\s*|(?:Pin|术语更正|術語更正|验收通过|驗收通過|验证通过|驗證通過|已实测|已實測)[：:\s])/i;
 const CARD_OR_CLOZE_RE = /==[^=\n]+==|(?:^|\s)#card(?:\s|$)/;
 
 export function unwrapPromptWrappers(raw) {
@@ -195,23 +197,19 @@ function safeLineSrc(relPath, lineStr, lineNo) {
     return (bm && !INTERNAL_ID_RE.test(bm[1])) ? `${relPath}#^${bm[1]}` : `${relPath}#L${lineNo}`;
 }
 
-export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, privateRe = null, customRules = null } = {}) {
+export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "", endDate = "", includeAiRounds = false, markerOnly = false, privateRe = null, customRules = null } = {}) {
     const content = String(raw || "");
     if (/^---\r?\n[\s\S]*?\bprivate\s*:\s*true\b[\s\S]*?\r?\n---/.test(content)) return [];
     const lines = content.split(/\r?\n/), out = [], ig = customRules?.ignore || [];
     const outOfRange = (d) => (startDate && d < startDate) || (endDate && d > endDate);
-    let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "";
+    let fence = null, inLayout = false, aiIndent = -1, privIndent = -1, digestMode = false, digestIndent = -1, digestOrigin = "", curDate = fileDate;
     const indentOf = (l) => (l.match(/^\s*/)?.[0] || "").replace(/\t/g, "    ").length;
     const collectAnswer = (startIdx, baseIndent, { stopOnMarkers = false } = {}) => {
         const ans = [];
         let k = startIdx + 1, subFence = null, hasPriv = false;
         while (k < lines.length) {
             const nl = lines[k], nfm = /^\s*(`{3,}|~{3,})/.exec(nl);
-            if (nfm) {
-                if (subFence === null) subFence = nfm[1][0];
-                else if (subFence === nfm[1][0]) subFence = null;
-                k++; continue;
-            }
+            if (nfm) { subFence = subFence === null ? nfm[1][0] : (subFence === nfm[1][0] ? null : subFence); k++; continue; }
             if (!nl.trim()) { k++; continue; }
             if (subFence === null && indentOf(nl) <= baseIndent) break;
             if (subFence === null && (AI_HEAD_RE.test(nl) || (stopOnMarkers && (EXPLICIT_CHILD_RE.test(nl) || CARD_OR_CLOZE_RE.test(nl))))) break;
@@ -228,23 +226,24 @@ export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i], fm = /^\s*(`{3,}|~{3,})/.exec(line);
-        if (fm) { if (fence === null) fence = fm[1][0]; else if (fence === fm[1][0]) fence = null; continue; }
+        if (fm) { fence = fence === null ? fm[1][0] : (fence === fm[1][0] ? null : fence); continue; }
         if (fence !== null) continue;
+        if (markerOnly) {
+            const hdm = /^#{1,4}\s*(?:\[\[)?(\d{4})[-_](\d{2})[-_](\d{2})/.exec(line);
+            if (hdm) { curDate = `${hdm[1]}-${hdm[2]}-${hdm[3]}`; continue; }
+        }
         if (/<!--\s*agent-deck:layout:start\s*-->/i.test(line)) { inLayout = true; continue; }
         if (/<!--\s*agent-deck:layout:end\s*-->/i.test(line)) { inLayout = false; aiIndent = -1; privIndent = -1; continue; }
-        if (inLayout && !includeAiRounds) continue;
+        if (inLayout && !includeAiRounds && !markerOnly) continue;
 
         const isList = /^\s*(?:[-*+]|\d+[.)])\s+/.test(line), w = indentOf(line);
-        if (privIndent >= 0) {
-            if (!line.trim() || w > privIndent) continue;
-            privIndent = -1;
-        }
+        if (privIndent >= 0) { if (!line.trim() || w > privIndent) continue; privIndent = -1; }
         if (privateRe && isList && privateRe.test(line)) { privIndent = w; continue; }
-        if (aiIndent >= 0) {
+        if (!markerOnly && aiIndent >= 0) {
             if (isList && w > aiIndent) {
-                if (includeAiRounds && !outOfRange(fileDate)) {
+                if (includeAiRounds && !outOfRange(curDate)) {
                     const rm = AI_ROUND_RE.exec(line), cls = rm && classifyQuestion(rm[1], { mode: "transcript", customRules });
-                    if (cls) push(`ai\n${relPath}\n${cls.text}`, line, i + 1, fileDate, {
+                    if (cls) push(`ai\n${relPath}\n${cls.text}`, line, i + 1, curDate, {
                         tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
                         source: "journal:ai-round", reasons: cls.reasons, conceptHint: cls.conceptHint, query: cls.queryHint,
                         text: redactText(cls.text, 600), answer: redactText(rm[2] || "", 400), suggestedType: cls.suggestedType,
@@ -255,56 +254,62 @@ export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "
             if (!isList && line.trim() && w > 0) continue;
             aiIndent = -1;
         }
-        if (inLayout) {
-            if (!outOfRange(fileDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
+        if (!markerOnly && inLayout) {
+            if (!outOfRange(curDate) && isList && AI_HEAD_RE.test(line)) aiIndent = w;
             continue;
         }
-        if (digestMode && ((isList && w <= digestIndent) || (!isList && /^\S/.test(line)))) digestMode = false;
-
-        const dh = DIGEST_HEAD_RE.exec(line);
-        if (dh) {
-            digestMode = true; digestIndent = w;
-            const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
-            digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
-            continue;
-        }
-        if (digestMode && isList && w > digestIndent) {
-            const wantDate = digestOrigin || fileDate;
-            if (!outOfRange(wantDate)) {
-                const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
-                const sub = collectAnswer(i, w);
-                if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest\n${relPath}\n${qText}`, line, i + 1, wantDate, {
-                    tier: "P0", baseScore: 90, score: 90, isBtw: false, source: "journal:digest", reasons: ["digest"],
-                    query: pickQueryHint(qText, false, qText, qText), text: redactText(qText, 600), answer: redactText(sub.answer, 400), suggestedType: "#ct/term",
-                });
-                i = sub.endIdx;
+        if (!markerOnly) {
+            if (digestMode && ((isList && w <= digestIndent) || (!isList && /^\S/.test(line)))) digestMode = false;
+            const dh = DIGEST_HEAD_RE.exec(line);
+            if (dh) {
+                digestMode = true; digestIndent = w;
+                const om = /\[\[(\d{4})_(\d{2})_(\d{2})\]\]/.exec(dh[1]);
+                digestOrigin = om ? `${om[1]}-${om[2]}-${om[3]}` : "";
+                continue;
             }
-            continue;
+            if (digestMode && isList && w > digestIndent) {
+                const wantDate = digestOrigin || curDate;
+                if (!outOfRange(wantDate)) {
+                    const qText = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").replace(/\s+\^[\w-]+$/, "").trim();
+                    const sub = collectAnswer(i, w);
+                    if (!sub.hasPriv && qText.length >= 4 && !(ig.length && matchCustomRule(qText, ig))) push(`digest\n${relPath}\n${qText}`, line, i + 1, wantDate, {
+                        tier: "P0", baseScore: 90, score: 90, isBtw: false, source: "journal:digest", reasons: ["digest"],
+                        query: pickQueryHint(qText, false, qText, qText), text: redactText(qText, 600), answer: redactText(sub.answer, 400), suggestedType: "#ct/term",
+                    });
+                    i = sub.endIdx;
+                }
+                continue;
+            }
         }
 
-        if (outOfRange(fileDate) || !isList) continue;
-        if (AI_HEAD_RE.test(line)) { aiIndent = w; continue; }
+        if (outOfRange(curDate) || !isList) continue;
+        if (AI_HEAD_RE.test(line)) {
+            if (markerOnly) { const dm = /(\d{4})[-_](\d{2})[-_](\d{2})/.exec(line); if (dm) curDate = `${dm[1]}-${dm[2]}-${dm[3]}`; }
+            else aiIndent = w;
+            continue;
+        }
         if (CARD_OR_CLOZE_RE.test(line) || BTW_LOG_RE.test(line)) continue;
 
-        const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body);
+        const body = stripPrefixes(line), termM = TERM_FIX_RE.exec(body), verifyM = VERIFY_OK_RE.exec(body), pinM = PIN_MARK_RE.exec(body);
         const isQMark = /^\s*(?:[-*+]|\d+[.)])\s+❓(?:\s|$)/.test(line), isAns = /^\s*(?:[-*+]|\d+[.)])\s+✍️\s*答[：:]/.test(line);
-        if (termM || verifyM || isQMark || isAns) {
+        if (termM || verifyM || pinM || isQMark || isAns) {
             if (ig.length && matchCustomRule(body, ig)) continue;
-            const baseScore = isAns ? 65 : 100;
+            const baseScore = isAns ? 65 : 100, cleanBody = pinM ? pinM[1].trim() : body;
             const sub = collectAnswer(i, w, { stopOnMarkers: true });
-            if (!sub.hasPriv) push(`marker\n${relPath}\n${body}`, line, i + 1, fileDate, {
-                tier: isAns ? "P1" : "P0", baseScore, score: baseScore, isBtw: false, source: "journal:marker",
-                reasons: [termM ? "termFix" : verifyM ? "verify" : isQMark ? "qMark" : "userAns"],
-                query: termM ? termM[1].trim() : pickQueryHint(body, false, body, body),
-                text: redactText(body, 600), answer: redactText(sub.answer, 400), suggestedType: termM ? "#ct/correction" : verifyM ? "#ct/check" : "#ct/term",
+            if (!sub.hasPriv) push(`marker\n${relPath}\n${cleanBody}`, line, i + 1, curDate, {
+                tier: isAns ? "P1" : "P0", baseScore, score: baseScore, isBtw: false, source: markerOnly ? "deck:done" : "journal:marker",
+                reasons: [termM ? "termFix" : (verifyM || pinM) ? "verify" : isQMark ? "qMark" : "userAns"],
+                query: termM ? termM[1].trim() : pickQueryHint(cleanBody, false, cleanBody, cleanBody),
+                text: redactText(cleanBody, 600), answer: redactText(sub.answer, 400), suggestedType: termM ? "#ct/correction" : (verifyM || pinM) ? "#ct/check" : "#ct/term",
             });
             i = sub.endIdx;
             continue;
         }
+        if (markerOnly) continue;
         const cls = classifyQuestion(body, { mode: "journal", customRules });
         if (cls) {
             const sub = collectAnswer(i, w, { stopOnMarkers: true });
-            if (!sub.hasPriv) push(`jq\n${relPath}\n${cls.text}`, line, i + 1, fileDate, {
+            if (!sub.hasPriv) push(`jq\n${relPath}\n${cls.text}`, line, i + 1, curDate, {
                 tier: cls.tier, baseScore: cls.baseScore, score: cls.score, isBtw: cls.isBtw,
                 source: "journal:question", reasons: cls.reasons, conceptHint: cls.conceptHint, query: cls.queryHint,
                 text: redactText(cls.text, 600), answer: redactText(sub.answer, 400), suggestedType: cls.suggestedType,
@@ -315,11 +320,11 @@ export function extractJournalCandidates(relPath, raw, fileDate, { startDate = "
     return out;
 }
 
-export function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "" } = {}) {
+export function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endDate = "", privateRe = null } = {}) {
     const fmM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(raw || ""));
     if (!fmM) return null;
     const fm = fmM[1], body = fmM[2].trim();
-    if (!body || /^\s*private\s*:\s*true\b/m.test(fm)) return null;
+    if (!body || /^\s*private\s*:\s*true\b/m.test(fm) || (privateRe && privateRe.test(raw))) return null;
     const status = /^\s*status\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
     if (status === "rejected" || status === "superseded") return null;
     const verdict = /^\s*verdict\s*:\s*([^\r\n]+)/m.exec(fm)?.[1]?.trim().toLowerCase() || "";
@@ -329,15 +334,17 @@ export function parseDreamMemoryCandidate(relPath, raw, { memoryStart = "", endD
     if (d && ((memoryStart && d < memoryStart) || (endDate && d > endDate))) return null;
     const proj = /^\s*project\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || "";
     const id = /^\s*id\s*:\s*["']?([^"'\r\n]+)["']?/m.exec(fm)?.[1]?.trim() || deltaKey(`dream\n${relPath}`);
-    const firstLine = body.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#")) || body;
+    const bodyLines = body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    const firstLine = (bodyLines[0] || body).replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim();
     if (!isRefuted && DREAM_AI_CODE_RE.test(firstLine)) return null;
+    const restAns = bodyLines.slice(1).map((l) => l.replace(/^(?:[-*+]|\d+[.)])\s+/, "").trim()).filter(Boolean).join("\n");
     const baseScore = isRefuted ? 100 : 35;
     return {
         key: id, tier: isRefuted ? "P0" : "P2", baseScore, score: baseScore, isBtw: false,
         source: "dream", reasons: [isRefuted ? "refuted" : "dream"],
         projects: proj ? [proj] : [], seen: 1, src: `${relPath}#L1`, date: d || endDate,
         query: pickQueryHint(firstLine, false, firstLine, firstLine),
-        text: redactText(firstLine, 600), answer: "", prevAsk: "", suggestedType: isRefuted ? "#ct/correction" : "#ct/check",
+        text: redactText(firstLine, 600), answer: redactText(restAns, 400), prevAsk: "", suggestedType: isRefuted ? "#ct/correction" : "#ct/check",
     };
 }
 
@@ -353,14 +360,15 @@ export function parsePendingKeys(raw) {
     return out;
 }
 
-export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), pendingKeys = new Set(), promotedKeys = new Set(), existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
-    let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0;
+export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), pendingKeys = new Set(), promotedKeys = new Set(), alphaProfile = null, existingCards = [], maxCandidates = 20, dreamQuota = 3 } = {}) {
+    let skippedDismissed = 0, skippedPromoted = 0, skippedPending = 0, skippedRetired = 0;
     const filtered = [];
     for (const it of rawItems || []) {
         if (!it?.key) continue;
         if (dismissedKeys.has(it.key)) { skippedDismissed++; continue; }
         if (promotedKeys.has(it.key)) { skippedPromoted++; continue; }
         if (pendingKeys.has(it.key)) { skippedPending++; continue; }
+        if (alphaProfile?.obsoleteKeys?.has(it.key)) { skippedRetired++; continue; }
         filtered.push({ ...it, _tok: tokenize(it.text), _dates: new Set(it.date ? [it.date] : []) });
     }
     const cmp = (a, b) => (b.score - a.score) || ((b.isBtw ? 1 : 0) - (a.isBtw ? 1 : 0)) || String(b.date || "").localeCompare(String(a.date || "")) || String(a.key).localeCompare(String(b.key));
@@ -387,6 +395,18 @@ export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), p
         if (!dup.parentTitle && it.parentTitle) { dup.parentTitle = it.parentTitle; dup.parentSid = it.parentSid || dup.parentSid || ""; }
         if (dup.tier !== "P0" && it.tier === "P0") dup.tier = "P0";
     }
+    if (alphaProfile) {
+        for (const c of deduped) {
+            const sig = scoreAlphaSignal(c, alphaProfile);
+            if (sig.bonus > 0) {
+                if (!c.reasons.includes("alpha")) c.reasons.push("alpha");
+                c.alphaHits = sig.helpedHits;
+                c.score = Math.min(145, c.score + sig.bonus);
+            } else if (sig.bonus < 0) {
+                c.score = Math.max(5, c.score + sig.bonus);
+            }
+        }
+    }
     deduped.sort(cmp);
     const p2 = deduped.filter((c) => c.tier === "P2"), primary = deduped.filter((c) => c.tier !== "P2");
     const dreamSlots = Math.min(dreamQuota, p2.length, maxCandidates);
@@ -396,12 +416,13 @@ export function rankAndDedupeCandidates(rawItems, { dismissedKeys = new Set(), p
         const hit = indexed.length ? findExistingCardMatch(c, _tok, indexed) : null;
         return { ...c, hasCard: !!hit, existingCardRef: hit ? hit.ref : "", existingCardText: hit ? hit.card.text : "", existingCardMatch: hit ? hit.matchKind : "" };
     });
-    return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending } };
+    return { candidates: clean, stats: { totalRaw: (rawItems || []).length, skippedDismissed, skippedPromoted, skippedPending, skippedRetired } };
 }
 
 export {
-    BELIEF_UPDATE_RE, TASTE_CHECK_RE, buildCustomRuleSet, countRecentEntries, deltaKey, extractPastedChatCandidates,
-    findExistingCardMatch, indexExistingCards, matchCustomRule, parseCustomRules, parseDeltaLogEntries, redactText,
+    ALPHA_TOPIC_BONUS, BELIEF_UPDATE_RE, TASTE_CHECK_RE, buildAlphaProfile, buildCustomRuleSet, countRecentEntries,
+    deltaKey, extractPastedChatCandidates, findExistingCardMatch, indexExistingCards, matchCustomRule,
+    parseCustomRules, parseDeltaLogEntries, redactText, scoreAlphaSignal,
 } from "./delta-rules.js";
 
 export {

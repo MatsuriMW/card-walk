@@ -1,15 +1,31 @@
 import { trimSlashes } from "./utils.js";
 
+export function locateBlockLine(L, hintLine, expectedText) {
+    const n = expectedText.split("\n").length;
+    if (hintLine >= 0 && hintLine + n <= L.length && L.slice(hintLine, hintLine + n).join("\n") === expectedText) {
+        return hintLine;
+    }
+    let found = -1;
+    for (let i = 0; i + n <= L.length; i++) {
+        if (L.slice(i, i + n).join("\n") === expectedText) {
+            if (found >= 0) return -1;
+            found = i;
+        }
+    }
+    return found;
+}
+
 export function removeExactBlockText(data, line, expectedText) {
     const L = data.split("\n"), n = expectedText.split("\n").length;
-    if (L.slice(line, line + n).join("\n") !== expectedText) return null;
+    const at = locateBlockLine(L, line, expectedText);
+    if (at < 0) return null;
     let delCount = n;
-    if (line + n < L.length && L[line + n].trim() === "") delCount++;
-    else if (line > 0 && L[line - 1].trim() === "" && line + n === L.length) {
-        L.splice(line - 1, n + 1);
+    if (at + n < L.length && L[at + n].trim() === "") delCount++;
+    else if (at > 0 && L[at - 1].trim() === "" && at + n === L.length) {
+        L.splice(at - 1, n + 1);
         return L.join("\n");
     }
-    L.splice(line, delCount);
+    L.splice(at, delCount);
     return L.join("\n");
 }
 
@@ -18,8 +34,9 @@ export async function swapExactBlock(vault, file, line, fromText, toText) {
     await vault.process(file, (data) => {
         before = data;
         const L = data.split("\n"), n = fromText.split("\n").length;
-        if (L.slice(line, line + n).join("\n") !== fromText) return data;
-        L.splice(line, n, ...toText.split("\n"));
+        const at = locateBlockLine(L, line, fromText);
+        if (at < 0) return data;
+        L.splice(at, n, ...toText.split("\n"));
         ok = true;
         after = L.join("\n");
         return after;

@@ -7,12 +7,20 @@ export function buildCwComment({ src = "", cool = "", seen = 1, reason = "", key
     return parts.length ? `<!-- cw:${parts.join(";")} -->` : "";
 }
 
+const QUESTION_CLAUSE_LEAD_RE = /^(?:为什么|为啥|为何|怎么|如何|原以为|我以为|误以为|是不是|能不能|要不要|有没有|\bwhy\b|\bhow\b|\bwhat\b)/i;
+
 export function buildTemplateDraft(cand, { coolIso = "", style = "card", typeTag = "", reasonLabel = "" } = {}) {
     const tag = /^#ct\/[a-z0-9-]+$/i.test(typeTag) ? typeTag.toLowerCase() : (cand.suggestedType || "#ct/term");
     const cw = buildCwComment({ src: cand.src, cool: coolIso, seen: cand.seen, reason: reasonLabel || (cand.isBtw ? "/btw" : ""), key: cand.key });
-    const topic = (cand.query || cand.text || "").replace(/\s+/g, " ").trim().slice(0, 48);
-    const linkPrefix = cand.projects?.[0] ? `[[${cand.projects[0]}]] ` : (topic && !topic.includes("[[") ? `[[${topic}]] ` : "");
     const q = String(cand.text || "").replace(/\s+/g, " ").trim(), ans = String(cand.answer || "").replace(/\r\n/g, "\n").trim();
+    const hasWiki = /\[\[[^\]\n]+\]\]/.test(q);
+    const proj = String(cand.projects?.[0] || "").replace(/[[\]]/g, "").trim();
+    const hint = String(cand.conceptHint || "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+    const qHint = String(cand.query || "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+    const qStem = q.replace(/[？?。！!]+$/g, "").trim();
+    const cleanQuery = qHint && qHint.length <= 20 && qHint !== qStem && !/[？?。！!；;：:，,]/.test(qHint) && !QUESTION_CLAUSE_LEAD_RE.test(qHint) ? qHint : "";
+    const topic = proj || (hint.length <= 24 ? hint : "") || cleanQuery;
+    const linkPrefix = !hasWiki && topic ? `[[${topic}]] ` : "";
     if (style === "cloze") {
         const ansOne = (ans.split("\n")[0] || topic || "核心要点").replace(/==/g, "").slice(0, 120);
         return `- ${linkPrefix}${q}：==${ansOne}== ${tag}${cw ? " " + cw : ""}`;

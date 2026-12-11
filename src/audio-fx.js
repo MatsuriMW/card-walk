@@ -238,6 +238,27 @@ export const AudioFX = {
         this.noise(ac, room, 0.014, 0, v * 0.5, 1800, 3200, 1.5, 0.001);
         this.arp(ac, room, pack, [1.5, 2], cfg.upBase, 0.25 * cfg.durScale, 0.055, v);
     },
+    stamp(vol, pack = "marimba") {
+        if (!vol) return;
+        const ac = this.audio(); if (!ac) return;
+        const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.14 * vol;
+        this.noise(ac, room, 0.022, 0, v * 0.55, 850, 2400, 1.4, 0.0015);
+        this.hit(ac, room, pack, cfg.upBase * 0.5, 0.16 * cfg.durScale, 0, v * 0.72, { tick: false });
+        this.arp(ac, room, pack, [1, 1.5, 2], cfg.upBase, 0.24 * cfg.durScale, 0.044, v * 0.88);
+    },
+    star(vol, pack = "marimba") {
+        if (!vol) return;
+        const ac = this.audio(); if (!ac) return;
+        const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.145 * vol;
+        this.arp(ac, room, pack, [1, 1.25, 1.5, 2], cfg.upBase, 0.28 * cfg.durScale, 0.042, v * 0.85);
+        this.arp(ac, room, "chime", [2, 2.5, 3], cfg.upBase, 0.34 * cfg.durScale, 0.055, v * 0.65);
+    },
+    halfway(vol, pack = "marimba") {
+        if (!vol) return;
+        const ac = this.audio(); if (!ac) return;
+        const cfg = packCfg(pack) || PACK_SPEC.marimba, { room } = this.bus(ac), v = 0.125 * vol;
+        this.arp(ac, room, pack, [1, 1.25, 1.5], cfg.upBase, 0.24 * cfg.durScale, 0.048, v);
+    },
     goal(vol, pack = "classic") {
         if (!vol) return;
         const ac = this.audio(); if (!ac) return;

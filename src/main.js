@@ -1,5 +1,6 @@
 import * as obsidian from "obsidian";
 import { Notice, Platform, Plugin, moment } from "obsidian";
+import { invalidateAlphaCache } from "./alpha-log.js";
 import { DAY_PLAY_DAYS, DEFAULTS, VIEW } from "./constants.js";
 import { buildBeliefTemplate, buildTemplateDraft, classifyQuestion, deltaKey, normalizeLlmDraft, splitBeliefArrow } from "./delta.js";
 import { initI18n, lang, t } from "./i18n.js";
@@ -11,7 +12,7 @@ import { SchedulerRouter } from "./scheduler.js";
 import { SyncManager } from "./relay.js";
 import { FX, fxVol } from "./fx.js";
 import { ensureDayPlay, normalizeFxPack, recordDayCount, resolvePlayMode } from "./gamify.js";
-import { enableDefaultInbox, getCustomRuleSet, saveInboxDraft } from "./harvest.js";
+import { classifyDeltaVaultEvent, enableDefaultInbox, getCustomRuleSet, invalidateDeltaPulse, peekDeltaPulse, saveInboxDraft } from "./harvest.js";
 import { queueTutorItem } from "./inbox.js";
 import { CardView } from "./view.js";
 import { runHarvestNow } from "./harvest-view.js";
@@ -35,6 +36,8 @@ export default class CardWalk extends Plugin {
         this.ankiOffer = null;
         this.ankiProbed = false;
         this._unloaded = false;
+        this._inboxWatchTimer = null;
+        this._pulseWatchTimer = null;
         await this.scheduler.init();
         if (this.mobile && !this.scheduler.isLocal()) this.sync.initMobileSnap();
 
@@ -117,7 +120,7 @@ export default class CardWalk extends Plugin {
                     ? normalizeLlmDraft(cap.raw, { src: cap.src, key, seen: 1 }, { coolIso: today, reasonLabel })
                     : arrow
                         ? buildBeliefTemplate(arrow.before, arrow.after, { coolIso: today, src: cap.src, key, reasonLabel, langCode: lang() })
-                        : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
+                        : buildTemplateDraft({ text: cap.raw, src: cap.src, key, seen: 1, conceptHint: cls?.conceptHint || "", query: cls?.queryHint || "", suggestedType: cls?.suggestedType || "#ct/term" }, { coolIso: today, style: "card", reasonLabel });
                 const res = await saveInboxDraft(this, draft, { dateIso: today, key });
                 if (!res.ok) { new Notice(t(res.reason, { p: res.targetPath || "" })); return; }
                 this.recordDayPlay((dp) => recordDayCount(dp, "inboxActed", 1));
@@ -134,6 +137,11 @@ export default class CardWalk extends Plugin {
         });
 
         this.app.workspace.onLayoutReady(async () => {
+            if (this._unloaded) return;
+            this.registerEvent(this.app.vault.on("modify", (f) => this.onVaultDeltaFile(f)));
+            this.registerEvent(this.app.vault.on("create", (f) => this.onVaultDeltaFile(f)));
+            this.registerEvent(this.app.vault.on("delete", (f) => this.onVaultDeltaFile(f)));
+            this.registerEvent(this.app.vault.on("rename", (f, oldPath) => this.onVaultDeltaFile(f, oldPath)));
             const today = todayKey();
             if (this.settings.autoOpen && this.local.lastAutoOpen !== today) {
                 this.local.lastAutoOpen = today;
@@ -149,6 +157,51 @@ export default class CardWalk extends Plugin {
         });
     }
 
+    onVaultDeltaFile(file, oldPath = "") {
+        if (this._unloaded) return;
+        const kind = classifyDeltaVaultEvent(this, file?.path) || classifyDeltaVaultEvent(this, oldPath);
+        if (!kind) return;
+        const external = Date.now() - (this._internalWriteAt || 0) > 800;
+        if (kind === "inbox") {
+            this.poolService.cache = null;
+            invalidateAlphaCache(this.app.vault);
+            invalidateDeltaPulse(this);
+            if (!external || !this.views().length) return;
+            clearTimeout(this._inboxWatchTimer);
+            this._inboxWatchTimer = setTimeout(() => {
+                this._inboxWatchTimer = null;
+                if (this._unloaded) return;
+                for (const vw of this.views()) {
+                    if (vw.activeMode === "inbox" || vw.activeMode === "tutor") {
+                        if (!vw.isEditingInline()) vw.render();
+                    } else {
+                        vw.refreshTabBadges();
+                    }
+                }
+            }, 450);
+            return;
+        }
+        invalidateDeltaPulse(this);
+        if (!external || !this.views().length) return;
+        clearTimeout(this._pulseWatchTimer);
+        this._pulseWatchTimer = setTimeout(async () => {
+            this._pulseWatchTimer = null;
+            if (this._unloaded || !this.views().length) return;
+            const pl = await peekDeltaPulse(this, { force: true });
+            if (this._unloaded) return;
+            for (const vw of this.views()) {
+                if (vw.activeMode === "inbox") {
+                    if (!vw.isEditingInline() && !vw.harvestBusy && (vw.harvestDays || 1) === 1 && pl?.result) {
+                        vw.harvestState = pl.result;
+                        vw.render();
+                    }
+                } else {
+                    vw.refreshTabBadges();
+                }
+            }
+        }, 1200);
+    }
+
     async ensureInboxReady() {
         if (String(this.settings.inboxFolder || "").trim()) return;
         await enableDefaultInbox(this, lang());
@@ -158,7 +211,11 @@ export default class CardWalk extends Plugin {
     onunload() {
         this._unloaded = true;
         clearTimeout(this.classifyTimer);
+        clearTimeout(this._inboxWatchTimer);
+        clearTimeout(this._pulseWatchTimer);
         this.classifyTimer = null;
+        this._inboxWatchTimer = null;
+        this._pulseWatchTimer = null;
         this.stopSync();
         this.sync?.stop();
         this.flushPending();

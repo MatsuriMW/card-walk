@@ -12,6 +12,8 @@ const PALETTES = {
     rescue: ["#1dd1a1", "#5cc495", "#ffd166", "#fff2a6"],
     milestone: ["#ffd166", "#f6b93b", "#fff2a6", "#ff9f43", "#78e08f"],
     burn: ["#ffd166", "#f6b93b", "#fff2a6", "#ff9f43", "#78e08f"],
+    star: ["#ffd166", "#fff2a6", "#f6b93b", "#ff9f43", "#5cc495"],
+    stamp: ["#5cc495", "#1dd1a1", "#ffd166", "#78e08f"],
     up: ["#ffd166", "#ff9f43", "#ff6b6b", "#1dd1a1", "#48dbfb"],
     down: ["#8b97a6", "#6b7785", "#9a8074", "#7d6b6b"],
 };
@@ -172,13 +174,27 @@ export const FX = {
     milestone: (vol, pack = "marimba") => AudioFX.milestone(vol, pack),
     burn: (vol, pack = "marimba") => AudioFX.burn(vol, pack),
     quest: (vol, pack = "marimba") => AudioFX.quest(vol, pack),
+    stamp: (vol, pack = "marimba") => AudioFX.stamp(vol, pack),
+    star: (vol, pack = "marimba") => AudioFX.star(vol, pack),
+    halfway: (vol, pack = "marimba") => AudioFX.halfway(vol, pack),
     goal: (vol, pack = "classic") => AudioFX.goal(vol, pack),
     preview: (vol, pack = "marimba") => AudioFX.preview(vol, pack),
 
+    _lastFloatAt: 0,
+    _lastFloatY: 0,
+    _floatStack: 0,
     float(rect, text, cls = "") {
         if (reducedMotion() || !rect) return;
+        const now = Date.now();
+        if (now - this._lastFloatAt < 460 && Math.abs(rect.top - this._lastFloatY) < 42) {
+            this._floatStack = (this._floatStack + 1) % 4;
+        } else {
+            this._floatStack = 0;
+        }
+        this._lastFloatAt = now;
+        this._lastFloatY = rect.top;
         const el = (window.activeDocument || document).body.createDiv({ cls: cls ? `cw-float ${cls}` : "cw-float", text });
-        el.setCssStyles({ left: rect.left + rect.width / 2 + "px", top: rect.top + "px" });
+        el.setCssStyles({ left: rect.left + rect.width / 2 + "px", top: rect.top - this._floatStack * 22 + "px" });
         el.animate?.([
             { transform: "translate(-50%, 6px) scale(.58)", opacity: 0 },
             { transform: "translate(-50%, -16px) scale(1.15)", opacity: 1, offset: 0.2 },
@@ -208,9 +224,9 @@ export const FX = {
         if (reducedMotion() || !rect) return;
         const st = ensureStage(), ox = rect.left + rect.width / 2, oy = rect.top + rect.height / 2;
         const cols = PALETTES[kind] || (gold ? PALETTES.milestone : up ? PALETTES.up : PALETTES.down);
-        const big = gold || kind === "milestone" || kind === "burn" || kind === "rescue";
-        const stars = big || kind === "easy";
-        const N = big ? 34 : kind === "easy" ? 28 : up ? 24 : 14;
+        const big = gold || kind === "milestone" || kind === "burn" || kind === "rescue" || kind === "star";
+        const stars = big || kind === "easy" || kind === "stamp";
+        const N = big ? 34 : kind === "easy" || kind === "stamp" ? 28 : up ? 24 : 14;
         for (let i = 0; i < N; i++) {
             const a = up ? (Math.PI * 2 * i) / N + Math.random() * 0.38 : Math.PI * (0.14 + Math.random() * 0.72);
             const sp = (big ? 2.4 : kind === "easy" ? 2.2 : up ? 1.8 : 0.7) + Math.random() * (up ? 3.6 : 1.4);
@@ -237,6 +253,16 @@ export const FX = {
         const x1 = toRect.left + toRect.width / 2, y1 = toRect.top + toRect.height / 2;
         const cx = (x0 + x1) / 2 + (x1 < x0 ? -36 : 36), cy = Math.min(y0, y1) - 28;
         st.comets.push({ x0, y0, cx, cy, x1, y1, t: 0, dur: 310, color, gold, trail: [], onArrive });
+    },
+
+    pulsePill(el) {
+        if (!el?.isConnected || reducedMotion()) return;
+        el.animate?.([
+            { transform: "scale(1)" },
+            { transform: "scale(1.22)", offset: 0.35 },
+            { transform: "scale(.96)", offset: 0.72 },
+            { transform: "scale(1)" },
+        ], { duration: 300, easing: GLIDE_EASE });
     },
 
     cardReveal(cardEl, bodyEl, rowEl) {

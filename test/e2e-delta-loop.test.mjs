@@ -21,6 +21,7 @@ import { LocalScheduler } from "../src/local-scheduler.js";
 import { CardPool, allCards } from "../src/pool.js";
 import { SubjectIndex } from "../src/subjects.js";
 import { buildTutorSystemPrompt } from "../src/tutor-llm.js";
+import { clearLastUndo, handleViewKey, triggerLastUndo, undoNotice } from "../src/ui-shared.js";
 import { collectReplay } from "../scripts/replay-delta.mjs";
 import { setRequestUrl } from "./helpers/obsidian-stub.mjs";
 
@@ -114,13 +115,11 @@ test("E2E Cognitive Delta Loop: preset -> custom rules & beliefs -> paste/AI min
         deltaCustomIgnore: "ignore-this-line",
     });
 
-    // 1) Cold-start one-click preset configures Card Inbox + 4 #ct/* tags
     assert.equal(p.settings.inboxFolder, "");
     await enableDefaultInbox(p, "zh");
     assert.equal(p.settings.inboxFolder, "Card Inbox");
     assert.match(p.settings.cardTypes, /#ct\/correction/);
 
-    // 2) Harvest picks up dev taste/belief updates, custom trigger + tag, skips custom ignore, and flags wild lapse via overlap
     const hRes = await harvestDelta(p, { days: 1 });
     const texts = hRes.candidates.map((c) => c.text);
     assert.equal(texts.some((x) => x.includes("innerHTML") && x.includes("createEl")), true);
@@ -131,7 +130,6 @@ test("E2E Cognitive Delta Loop: preset -> custom rules & beliefs -> paste/AI min
     assert.equal(fsrsCand.hasCard, true);
     assert.equal(fsrsCand.existingCardRef, "Concepts/FSRS.md#L1");
 
-    // 3) Paste extraction + BYOK AI deep mine drafts carry key= and count toward weekly promoted budget after promote
     const pasted = extractPastedChatCandidates(
         "User: 多列表里带 invariant 的长消息：\n- item 1\n- item 2\nAssistant: invariant 必须在状态转移后保持。",
         { todayIso: "2026-12-09", classifyFn: classifyQuestion, deltaKeyFn: deltaKey, redactFn: redactText, customRules: { triggers: [{ raw: "/\\binvariant\\b/i", re: /\binvariant\b/i, typeTag: "#ct/check" }], ignore: [] } },
@@ -159,12 +157,10 @@ test("E2E Cognitive Delta Loop: preset -> custom rules & beliefs -> paste/AI min
         setRequestUrl(null);
     }
 
-    // 4) Low-friction belief arrow template
     const arrow = splitBeliefArrow("SET 直接覆盖 -> 实际会把已应用的远端状态覆写");
     const bTpl = buildBeliefTemplate(arrow.before, arrow.after, { coolIso: "2026-12-09", langCode: "zh" });
     assert.match(bTpl, /#ct\/correction #card/);
 
-    // 5) Wild Lapse Tutor rewrite preserves ^block-id + FSRS nudgeNoteDue with undo
     const lapsePrompt = buildTutorSystemPrompt({
         langCode: "zh", revealed: true, interval: 45, lapseContext: fsrsCand.text,
         cardMdText: p._files.get("Concepts/FSRS.md").content, pathLoc: fsrsCand.existingCardRef,
@@ -185,13 +181,11 @@ test("E2E Cognitive Delta Loop: preset -> custom rules & beliefs -> paste/AI min
     assert.equal(await nudged.undo(), true);
     assert.equal(sched.state.cards[fsrsCid].due, Date.UTC(2026, 11, 25));
 
-    // 6) Stage check & scenario prompt safety
-    assert.equal(stageOf(45, 3).id, 0); // relearning card is NOT mature
-    assert.equal(stageOf(45, 2).id, 2); // Rooted review card IS mature
+    assert.equal(stageOf(45, 3).id, 0);
+    assert.equal(stageOf(45, 2).id, 2);
     const scHidden = buildTutorSystemPrompt({ langCode: "zh", revealed: false, interval: 45, scenarioCheck: true, cardMdText: "- A ==B==" });
     assert.match(scHidden, /严禁剧透原卡答案/);
 
-    // 7) Consolidation (AI prompt -> promote with key= -> dismiss drafts -> reverse-order uncard 2 cards in same file + _retired.md) & undo
     const inboxDraft = "- 零散原则草稿 ==X== #ct/term <!-- cw:key=d-tmp -->";
     await saveInboxDraft(p, inboxDraft, { dateIso: "2026-12-09", key: "d-tmp" });
     setRequestUrl(async () => ({
@@ -231,25 +225,60 @@ test("E2E Cognitive Delta Loop: preset -> custom rules & beliefs -> paste/AI min
     for (const fn of [...undos].reverse()) assert.equal(await fn(), true);
     assert.equal(p._files.get("Notes/CSS.md").content, cssBefore);
 
-    // 8) Real-world help tracking ★ + replay src-match fallback
     const helpedItem = allCards(await p.poolService.walk())[0];
     const hl = await logHelpedCard(p, helpedItem, "2026-12-09");
     assert.equal(await readHelpedCount(p, helpedItem), 1);
     assert.equal(await hl.undo(), true);
     assert.equal(await readHelpedCount(p, helpedItem), 0);
 
-    // 9) Replay verifies custom rules + src-based _helped.md matching + outcomeLogTotals
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cw-e2e-rep-"));
     try {
         fs.mkdirSync(path.join(tmp, "日记"), { recursive: true });
         fs.mkdirSync(path.join(tmp, "Card Inbox"), { recursive: true });
-        fs.writeFileSync(path.join(tmp, "日记/2026_12_09.md"), "- ⚡ 自定义规则命中。\n- 什么不用管？\n", "utf8");
-        fs.writeFileSync(path.join(tmp, "Card Inbox/_helped.md"), "---\nprivate: true\n---\n\n- 2026-12-09 `legacykey1` · 日记/2026_12_09.md#L1\n", "utf8");
+        fs.writeFileSync(path.join(tmp, "日记/2026_12_09.md"), "- [[缓存]] ⚡ 自定义规则命中。\n- 什么不用管？\n", "utf8");
+        fs.writeFileSync(path.join(tmp, "Card Inbox/_helped.md"), "---\nprivate: true\n---\n\n- 2026-12-08 `legacykey1` [[缓存]] · 日记/2026_12_09.md#L1\n", "utf8");
         const repSnap = collectReplay({ vaultDir: tmp, journalDir: "日记", days: 7, endDate: "2026-12-09", triggers: "⚡", ignore: "不用管" });
         assert.equal(repSnap.candidates.length, 1);
+        assert.equal(repSnap.candidates[0].alphaHits, 1);
         assert.equal(repSnap.outcomeTotals.helped, 1);
         assert.equal(repSnap.outcomeLogTotals.helped, 1);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // Multi-step LIFO Z undo stack & unified keyboard routing across Tutor / Inbox / Walk
+    const prevCreateFrag = globalThis.createFragment;
+    const prevWin = globalThis.window;
+    globalThis.createFragment = (cb) => {
+        const buttons = [];
+        cb({ appendText: () => {}, createEl: (_t, o) => { const b = { text: o?.text, onclick: null }; buttons.push(b); return b; } });
+        return { buttons };
+    };
+    globalThis.window = { matchMedia: () => ({ matches: true }) };
+    try {
+        clearLastUndo();
+        const steps = [];
+        undoNotice("op1", async () => { steps.push("undo1"); return true; });
+        undoNotice("op2", async () => { steps.push("undo2"); return true; });
+
+        class FakeView {}
+        const fakeView = new FakeView();
+        fakeView.app = { workspace: { getActiveViewOfType: () => fakeView } };
+        fakeView.activeMode = "inbox";
+        let prevented = 0;
+        const mkEvt = (key) => ({ key, metaKey: false, ctrlKey: false, altKey: false, isComposing: false, target: null, preventDefault: () => { prevented++; } });
+
+        handleViewKey(fakeView, mkEvt("z"), FakeView);
+        await new Promise((r) => setTimeout(r, 5));
+        assert.deepEqual(steps, ["undo2"]);
+        assert.equal(prevented, 1);
+
+        assert.equal(await triggerLastUndo(), true);
+        assert.deepEqual(steps, ["undo2", "undo1"]);
+        assert.equal(await triggerLastUndo(), false);
+    } finally {
+        clearLastUndo();
+        globalThis.createFragment = prevCreateFrag;
+        globalThis.window = prevWin;
     }
 });

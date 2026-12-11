@@ -56,6 +56,48 @@ test("collectReplay tags historical decisions, respects block-level privateLinks
         assert.equal(d.removedLabels.dismissed, 1);
         assert.equal(d.addedLabels.unlabeled, 1);
         assert.equal(d.removedOutcomes.retired, 1);
+
+        // 4-source parity: _btw-feed.md + Dream memory + Agent Deck/done (without double-counting date-named done logs)
+        fs.mkdirSync(path.join(tmp, "Agent Deck/记忆"), { recursive: true });
+        fs.mkdirSync(path.join(tmp, "Agent Deck/done"), { recursive: true });
+        fs.writeFileSync(path.join(tmp, "Agent Deck/记忆/_btw-feed.md"), [
+            "---",
+            "private: true",
+            "---",
+            "```json",
+            JSON.stringify([{
+                agent: "claude", client: "claude", sid: "rep-btw-1", round: 1,
+                date: "2026-12-08", project: "幂等性",
+                ask: "为什么重试接口必须配合幂等键？", said: "避免网络超时重发造成重复扣款。",
+                src: "claude:rep-btw-1#B1",
+            }]),
+            "```",
+        ].join("\n"), "utf8");
+        fs.writeFileSync(path.join(tmp, "Agent Deck/记忆/refuted-1.md"), [
+            "---",
+            "id: dream-ref-1",
+            "kind: lesson",
+            "verdict: refuted",
+            "createdAt: 2026-12-08",
+            "---",
+            "原以为 HTTP PUT 支持部分字段更新",
+            "- 实际 PUT 是完整资源替换，缺省字段会被清空",
+        ].join("\n"), "utf8");
+        fs.writeFileSync(path.join(tmp, "Agent Deck/done/2026-12-08.md"), [
+            "- 什么是普通未标记问题？（done 目录仅采显式手标）",
+            "- 📌 发版前校验 manifest 与 versions 同步",
+            "  - 防止社区列表版本映射失配",
+        ].join("\n"), "utf8");
+
+        const fullSnap = collectReplay({ vaultDir: tmp, days: 7, endDate: "2026-12-08", privateLinks: "私密页" });
+        assert.equal(fullSnap.journalFiles, 1, "date-named files in Agent Deck/done are not double-counted as journals");
+        const btwHit = fullSnap.candidates.find((c) => c.src === "claude:rep-btw-1#B1");
+        assert.ok(btwHit && btwHit.isBtw && btwHit.alphaHits === 1);
+        const dreamHit = fullSnap.candidates.find((c) => c.key === "dream-ref-1");
+        assert.ok(dreamHit && dreamHit.answer.includes("完整资源替换"));
+        const doneHit = fullSnap.candidates.find((c) => c.source === "deck:done");
+        assert.ok(doneHit && doneHit.answer.includes("版本映射失配"));
+        assert.equal(fullSnap.candidates.some((c) => c.text.includes("普通未标记问题")), false);
     } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
     }

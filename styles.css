@@ -635,3 +635,50 @@
 }
 .cw-set-sum { padding: 10px 14px; font-weight: 600; cursor: pointer; user-select: none; color: var(--text-normal); }
 .cw-set-body { padding: 4px 14px 12px; border-top: 1px solid var(--background-modifier-border); }
+
+/* 极低摩擦与强反馈增强：键帽提示、外置 ★ 现实命中、候诊室选中与折叠、增量脉搏桥接 */
+.cw-ease-top, .cw-reveal { display: inline-flex; align-items: center; gap: 4px; }
+.cw-kbd {
+  display: inline-block; padding: 0 4px; border-radius: 4px; font-family: var(--font-monospace);
+  font-size: .74em; line-height: 1.35; opacity: .52; background: var(--cw-track); color: inherit;
+}
+.is-mobile .cw-view .cw-kbd { display: none; }
+.cw-star-btn { font-variant-numeric: tabular-nums; transition: color .15s ease, transform .12s ease, background .15s ease; }
+.cw-star-btn:hover, .cw-star-btn.is-lit { color: var(--cw-amber); opacity: 1; }
+.cw-star-btn.is-lit { background: color-mix(in srgb, var(--cw-amber) 14%, var(--cw-btn)); }
+.cw-star-btn:active { transform: scale(.88); }
+.cw-prev-btns { display: inline-flex; align-items: center; gap: 5px; }
+.cw-card.cw-triage-card, .cw-harvest-item, .cw-card.cw-tutor-row {
+  overflow: hidden; transition: height .24s ease, opacity .18s ease, margin .24s ease, padding .24s ease, border-color .15s ease, box-shadow .15s ease;
+}
+.cw-card.cw-triage-card.is-leaving, .cw-harvest-item.is-leaving, .cw-card.cw-tutor-row.is-leaving {
+  opacity: 0; margin-top: 0; margin-bottom: 0; padding-top: 0; padding-bottom: 0; border-width: 0; pointer-events: none;
+}
+.cw-card.cw-triage-card.is-selected,
+.cw-harvest-item.is-selected,
+.cw-card.cw-tutor-row.is-selected {
+  border-color: color-mix(in srgb, var(--cw-accent) 48%, transparent);
+  box-shadow: inset 0 1px 0 var(--cw-card-hi), 0 0 0 3px color-mix(in srgb, var(--cw-accent) 14%, transparent), var(--cw-shadow);
+}
+.cw-tutor-save-btn.is-detected {
+  opacity: 1; color: var(--cw-amber); font-weight: 600;
+  background: color-mix(in srgb, var(--cw-amber) 14%, var(--cw-btn));
+}
+.cw-budget-info { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cw-tutor-keys { display: block; text-align: right; margin: -2px 0 4px; }
+.cw-alpha-chip {
+  display: inline-block; font-size: .72em; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  color: var(--cw-green); background: color-mix(in srgb, var(--cw-green) 15%, transparent);
+}
+.cw-badge-cap.is-pulse {
+  color: var(--cw-amber); background: color-mix(in srgb, var(--cw-amber) 18%, transparent); font-weight: 600;
+}
+.cw-inbox-keys { margin-right: 4px; font-size: .76em; opacity: .78; }
+.cw-delta-bridge {
+  display: inline-flex; align-items: center; justify-content: center; width: 100%; margin-top: 9px;
+  padding: 6px 10px; border-radius: 9px; border: 1px dashed color-mix(in srgb, var(--cw-accent) 42%, var(--cw-line));
+  background: color-mix(in srgb, var(--cw-accent) 9%, var(--cw-btn)); color: var(--text-accent);
+  font-size: .82em; font-weight: 550; cursor: pointer; transition: background .15s ease, transform .12s ease;
+}
+.cw-delta-bridge:hover { background: color-mix(in srgb, var(--cw-accent) 16%, var(--cw-btn-hover)); }
+.cw-delta-bridge:active { transform: scale(.985); }

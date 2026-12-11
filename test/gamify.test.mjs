@@ -16,8 +16,11 @@ import {
     flowTier,
     formatRecapCopy,
     ghostProgress,
+    goalMilestone,
     isSwipeEnabled,
     mapGamepadAction,
+    mapInboxKey,
+    mapTutorKey,
     normalizeFxPack,
     normalizeSwipeMode,
     normalizeWalkStyle,
@@ -29,6 +32,7 @@ import {
     recordDayLeech,
     recordSessionAnswer,
     recordSessionBurn,
+    recordSessionHelped,
     recordSessionLeech,
     resolvePlayMode,
     sortByWalkStyle,
@@ -232,37 +236,33 @@ test("session recap tracks stats, longest reunion tie-breakers, burn undo floor,
 test("computeStreak handles 60-day window, rest pass earning/spending/capping, keep-alive, and today grace", () => {
     const today = "2026-12-08";
     const counts = {};
-    // 10 consecutive full goal days ending 2 days ago (-10..-1) -> wait: -11..-2 (10 days), skip -1 (rest pass!), today 0
     for (let i = 11; i >= 2; i--) counts[shiftIsoDay(today, -i)] = 20;
-    counts[shiftIsoDay(today, -1)] = 0; // missed yesterday -> uses 1 pass
-    counts[today] = 0; // today not started yet -> should NOT spend pass or break streak
+    counts[shiftIsoDay(today, -1)] = 0;
+    counts[today] = 0;
 
     const r1 = computeStreak(counts, 20, today, { restPass: true });
-    assert.equal(r1.streak, 11); // 10 met + 1 rest day
-    assert.equal(r1.passes, 1); // earned 2, spent 1
+    assert.equal(r1.streak, 11);
+    assert.equal(r1.passes, 1);
     assert.equal(r1.restDays.has(shiftIsoDay(today, -1)), true);
     assert.equal(r1.nextPassIn, 5);
 
-    // Keep-alive day (0 < count < goal) neither earns nor spends pass
     const ka = {};
-    for (let i = 6; i >= 2; i--) ka[shiftIsoDay(today, -i)] = 20; // 5 days -> 1 pass
-    ka[shiftIsoDay(today, -1)] = 3; // partial keep-alive
+    for (let i = 6; i >= 2; i--) ka[shiftIsoDay(today, -i)] = 20;
+    ka[shiftIsoDay(today, -1)] = 3;
     const rKa = computeStreak(ka, 20, today, { restPass: true });
     assert.equal(rKa.streak, 6);
     assert.equal(rKa.passes, 1);
     assert.equal(rKa.restDays.size, 0);
 
-    // Cap passes at 2 even after 15 full days, and spending past passes resets streak & passes
     const capped = {};
-    for (let i = 18; i >= 4; i--) capped[shiftIsoDay(today, -i)] = 20; // 15 days -> max 2 passes
-    capped[shiftIsoDay(today, -3)] = 0; // spend pass 1
-    capped[shiftIsoDay(today, -2)] = 0; // spend pass 2
-    capped[shiftIsoDay(today, -1)] = 0; // out of passes -> reset!
+    for (let i = 18; i >= 4; i--) capped[shiftIsoDay(today, -i)] = 20;
+    capped[shiftIsoDay(today, -3)] = 0;
+    capped[shiftIsoDay(today, -2)] = 0;
+    capped[shiftIsoDay(today, -1)] = 0;
     const rReset = computeStreak(capped, 20, today, { restPass: true });
     assert.equal(rReset.streak, 0);
     assert.equal(rReset.passes, 0);
 
-    // Disable rest pass
     const rOff = computeStreak(counts, 20, today, { restPass: false });
     assert.equal(rOff.streak, 0);
     assert.equal(rOff.passes, 0);
@@ -310,7 +310,7 @@ test("dayPlay helpers prune 7-day window, track counters, dedup leechIds up to c
 
 test("dailyQuests are deterministic per day, filter by capabilities, and fall back to warmup", () => {
     const q1 = dailyQuests("2026-12-08", null, { canAnswer: false, hasInboxOrTutor: false, hasReunion: false, subjectCount: 0, goal: 20, goalDone: 3 });
-    assert.equal(q1.total, 2); // focus5 + warmup fallback
+    assert.equal(q1.total, 2);
     assert.equal(q1.items.some((x) => x.id === "focus5"), true);
     assert.equal(q1.items.some((x) => x.id === "warmup" && x.progress === 3 && !x.done), true);
 
@@ -346,19 +346,15 @@ test("ghostProgress tracks 3-step recovery, preserves Hard, and clears after 3 r
     assert.equal(ghostProgress([], c1), null);
     assert.equal(ghostProgress([[10, c1, 3], [20, c1, 4]], c1), null);
 
-    // Missed once -> 0/3
     const log1 = [[10, c1, 1], [15, c2, 3]];
     assert.deepEqual(ghostProgress(log1, c1), { lit: 0, total: 3 });
 
-    // Hard (2) preserves streak; Good/Easy advance
     const log2 = [[10, c1, 1], [20, c1, 3], [30, c1, 2], [40, c1, 4]];
     assert.deepEqual(ghostProgress(log2, c1), { lit: 2, total: 3 });
 
-    // 3rd recall clears ghost
     const log3 = [...log2, [50, c1, 3]];
     assert.equal(ghostProgress(log3, c1), null);
 
-    // Relapse restarts from 0/3
     assert.deepEqual(ghostProgress([...log3, [60, c1, 1]], c1), { lit: 0, total: 3 });
 });
 
@@ -418,4 +414,57 @@ test("mapGamepadAction maps reveal, ratings (standard & simpleRating), nav, back
     assert.deepEqual(mapGamepadAction(3, { revealed: true }), { type: "ease", ease: 4 });
     assert.deepEqual(mapGamepadAction(2, { revealed: true, simpleRating: true }), { type: "ease", ease: 3 });
     assert.deepEqual(mapGamepadAction(3, { revealed: true, simpleRating: true }), { type: "ease", ease: 3 });
+});
+
+test("goalMilestone, mapInboxKey, and helped counters power low-friction triage and real-world star hits", () => {
+    assert.equal(goalMilestone(3, 5), "", "goal < 6 skips halfway");
+    assert.equal(goalMilestone(4, 5), "lastOne");
+    assert.equal(goalMilestone(5, 10), "halfway");
+    assert.equal(goalMilestone(9, 10), "lastOne");
+    assert.equal(goalMilestone(10, 10), "");
+
+    assert.deepEqual(mapInboxKey("ArrowDown"), { type: "nav", dir: 1 });
+    assert.deepEqual(mapInboxKey("j"), { type: "nav", dir: 1 });
+    assert.deepEqual(mapInboxKey("ArrowUp"), { type: "nav", dir: -1 });
+    assert.deepEqual(mapInboxKey("K"), { type: "nav", dir: -1 });
+    assert.deepEqual(mapInboxKey("Enter"), { type: "promote" });
+    assert.deepEqual(mapInboxKey(" "), { type: "promote" });
+    assert.deepEqual(mapInboxKey("Backspace"), { type: "dismiss" });
+    assert.deepEqual(mapInboxKey("x"), { type: "dismiss" });
+    assert.deepEqual(mapInboxKey("d"), { type: "defer" });
+    assert.deepEqual(mapInboxKey("p"), { type: "promoteNow" });
+    assert.deepEqual(mapInboxKey("P"), { type: "promoteNow" });
+    assert.deepEqual(mapInboxKey("t"), { type: "tutor" });
+    assert.deepEqual(mapInboxKey("E"), { type: "edit" });
+    assert.equal(mapInboxKey("z"), null);
+
+    assert.deepEqual(mapTutorKey("ArrowDown"), { type: "nav", dir: 1 });
+    assert.deepEqual(mapTutorKey("j"), { type: "nav", dir: 1 });
+    assert.deepEqual(mapTutorKey("ArrowUp"), { type: "nav", dir: -1 });
+    assert.deepEqual(mapTutorKey("K"), { type: "nav", dir: -1 });
+    assert.deepEqual(mapTutorKey("Enter"), { type: "chat" });
+    assert.deepEqual(mapTutorKey(" "), { type: "chat" });
+    assert.deepEqual(mapTutorKey("T"), { type: "chat" });
+    assert.deepEqual(mapTutorKey("Backspace"), { type: "done" });
+    assert.deepEqual(mapTutorKey("x"), { type: "done" });
+    assert.deepEqual(mapTutorKey("D"), { type: "done" });
+    assert.equal(mapTutorKey("z"), null);
+
+    const rec = createSessionRecap();
+    recordSessionHelped(rec, 1);
+    recordSessionHelped(rec, 1);
+    recordSessionHelped(rec, -1);
+    assert.equal(rec.helped, 1);
+
+    const map = {};
+    const dp = ensureDayPlay(map, "2026-12-08", 7);
+    recordDayCount(dp, "helped", 1);
+    const ensured = ensureDayPlay(map, "2026-12-08", 7);
+    assert.equal(ensured.helped, 1);
+    const fromDp = dayPlayToRecap(ensured);
+    assert.equal(fromDp.helped, 1);
+
+    const q = dailyQuests("2026-12-09", { helped: 1 }, { canAnswer: false, hasInboxOrTutor: true, hasReunion: false, subjectCount: 0, goal: 20 });
+    const pruneQ = q.items.find((it) => it.id === "prune");
+    assert.ok(pruneQ && pruneQ.done);
 });

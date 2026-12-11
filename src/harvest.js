@@ -1,5 +1,6 @@
 import { shiftIsoDay, stripCognitiveMarks } from "./card-meta.js";
 import {
+    buildAlphaProfile,
     buildConsolidatePrompt,
     buildCustomRuleSet,
     buildDeepDeltaPrompt,
@@ -20,6 +21,16 @@ import { allCards } from "./pool.js";
 import { callTutorLlm } from "./tutor-llm.js";
 import { trimSlashes, withTrailingSlash } from "./utils.js";
 import { appendLine } from "./vault-edit.js";
+
+const PULSE_TTL_MS = 5 * 60 * 1000;
+
+export function invalidateDeltaPulse(plugin) {
+    if (plugin) plugin._deltaPulse = null;
+}
+
+function markSelfWrite(plugin) {
+    if (plugin) plugin._internalWriteAt = Date.now();
+}
 
 export function getAgentDeckPlugin(plugin) {
     return (!plugin?.mobile && plugin?.app?.plugins?.plugins?.["agent-deck"]) || null;
@@ -43,6 +54,7 @@ export async function enableDefaultInbox(plugin, langCode = "en") {
             : { Term: 0.5, Contrast: 1.2, Correction: 1.8, Check: 1.5 };
     }
     plugin.poolService.cache = null;
+    invalidateDeltaPulse(plugin);
     await plugin.saveSettings?.();
     return trimSlashes(s.inboxFolder);
 }
@@ -52,6 +64,28 @@ function dreamFolders(plugin) {
     const cfgDir = trimSlashes(ad?.settings?.dream?.dir || ad?.settings?.dream?.memoryDir || ad?.settings?.memoryDir || "");
     const cands = [cfgDir, "Agent Deck/记忆", "Agent Deck/memories"].filter(Boolean);
     return [...new Set(cands)];
+}
+
+function doneFolders(plugin) {
+    const ad = getAgentDeckPlugin(plugin);
+    const cfgDone = trimSlashes(ad?.settings?.doneDir || ad?.settings?.archiveDir || "");
+    const doneFileDir = String(ad?.settings?.doneFile || "").includes("/")
+        ? trimSlashes(String(ad.settings.doneFile).split("/").slice(0, -1).join("/"))
+        : "";
+    return [...new Set([cfgDone, doneFileDir, "Agent Deck/done"].filter(Boolean))];
+}
+
+export function classifyDeltaVaultEvent(plugin, filePath) {
+    const fp = String(filePath || "");
+    if (!fp.endsWith(".md")) return "";
+    const inboxDir = trimSlashes(plugin?.settings?.inboxFolder || "");
+    if (inboxDir && fp.startsWith(inboxDir + "/")) return "inbox";
+    if (!inboxDir) return "";
+    if (dreamFolders(plugin).some((d) => fp.startsWith(d + "/"))) return "source";
+    if (doneFolders(plugin).some((d) => fp.startsWith(d + "/"))) return "source";
+    const todayJournal = plugin?.tracker?.journalPath?.(Date.now());
+    if (todayJournal && fp === todayJournal) return "source";
+    return "";
 }
 
 export function parseBtwFeed(raw, { startDate = "", endDate = "" } = {}) {
@@ -79,7 +113,7 @@ function pushTranscriptQuestion(rawItems, r, endDate, fallbackPrefix = "agent", 
         btwOrigin: String(r.btwOrigin || ""), source: `transcript:${r.agent || r.client || fallbackPrefix}`,
         parentSid: String(r.parentSid || ""), parentTitle: String(r.parentTitle || ""),
         reasons: cls.reasons, projects: r.project ? [r.project] : [], seen: 1,
-        src, date: r.date || endDate, query: cls.queryHint,
+        src, date: r.date || endDate, conceptHint: cls.conceptHint, query: cls.queryHint,
         text: redactText(cls.text, 600), answer: redactText(r.said || "", 400),
         prevAsk: redactText(r.prevAsk || "", 120), suggestedType: cls.suggestedType,
     });
@@ -96,19 +130,20 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
     const isEx = (fp) => ex.some((x) => fp === x || fp.startsWith(withTrailingSlash(x)));
     const priv = plugin.poolService.privateRe();
 
-    const dismissedKeys = new Set();
-    const promotedKeys = new Set();
-    const pendingKeys = new Set();
+    const dismissedKeys = new Set(), promotedKeys = new Set(), pendingKeys = new Set();
+    let alphaProfile = null;
     const files = vault.getMarkdownFiles();
     if (inboxDir) {
-        const dismissedFile = vault.getAbstractFileByPath(`${inboxDir}/_dismissed.md`);
-        if (dismissedFile) {
-            for (const k of parseDismissedKeys(await vault.cachedRead(dismissedFile))) dismissedKeys.add(k);
-        }
-        const promotedFile = vault.getAbstractFileByPath(`${inboxDir}/_promoted.md`);
-        if (promotedFile) {
-            for (const k of parseDismissedKeys(await vault.cachedRead(promotedFile))) promotedKeys.add(k);
-        }
+        const readOpt = async (name) => {
+            const f = vault.getAbstractFileByPath(`${inboxDir}/${name}`);
+            return f ? vault.cachedRead(f) : "";
+        };
+        const [dismissedRaw, promotedRaw, helpedRaw, retiredRaw] = await Promise.all([
+            readOpt("_dismissed.md"), readOpt("_promoted.md"), readOpt("_helped.md"), readOpt("_retired.md"),
+        ]);
+        for (const k of parseDismissedKeys(dismissedRaw)) dismissedKeys.add(k);
+        for (const k of parseDismissedKeys(promotedRaw)) promotedKeys.add(k);
+        if (helpedRaw || retiredRaw) alphaProfile = buildAlphaProfile(helpedRaw, retiredRaw);
         for (const f of files) {
             if (!f.path.startsWith(inboxDir + "/") || f.basename.startsWith("_")) continue;
             for (const k of parsePendingKeys(await vault.cachedRead(f))) pendingKeys.add(k);
@@ -129,26 +164,30 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
         } catch { usedAgentDeck = false; }
     }
 
-    const memDirs = dreamFolders(plugin);
+    const memDirs = dreamFolders(plugin), doneDirs = doneFolders(plugin);
     let usedBtwFeed = false;
-    if (!usedAgentDeck) {
-        for (const dir of memDirs) {
-            const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
-            if (!feedFile) continue;
-            const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
-            if (feedRows.length) usedBtwFeed = true;
-            for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
-        }
+    for (const dir of memDirs) {
+        const feedFile = vault.getAbstractFileByPath(`${dir}/_btw-feed.md`);
+        if (!feedFile) continue;
+        const feedRows = parseBtwFeed(await vault.cachedRead(feedFile), { startDate, endDate });
+        if (feedRows.length) usedBtwFeed = true;
+        for (const r of feedRows) pushTranscriptQuestion(rawItems, { ...r, isBtw: true }, endDate, "agent", customRules);
     }
     const isDreamFile = (fp) => memDirs.some((d) => fp.startsWith(d + "/"));
+    const isDoneFile = (fp) => doneDirs.some((d) => fp.startsWith(d + "/"));
     for (const f of files) {
         if (inboxDir && f.path.startsWith(inboxDir + "/")) continue;
         if (isDreamFile(f.path)) {
             if (f.basename.startsWith("_") || f.basename === "索引" || f.basename === "log") continue;
             const raw = await vault.cachedRead(f);
-            if (priv && priv.test(raw)) continue;
-            const cand = parseDreamMemoryCandidate(f.path, raw, { memoryStart, endDate });
+            const cand = parseDreamMemoryCandidate(f.path, raw, { memoryStart, endDate, privateRe: priv });
             if (cand) rawItems.push(cand);
+            continue;
+        }
+        if (isDoneFile(f.path)) {
+            if (f.basename.startsWith("_")) continue;
+            const raw = await vault.cachedRead(f);
+            rawItems.push(...extractJournalCandidates(f.path, raw, endDate, { startDate, endDate, markerOnly: true, privateRe: priv, customRules }));
             continue;
         }
         if (isEx(f.path)) continue;
@@ -161,13 +200,34 @@ export async function harvestDelta(plugin, { days = 1, maxCandidates = 20, dream
     }
 
     const existingCards = allCards(await plugin.poolService.walk());
-    const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, existingCards, maxCandidates, dreamQuota });
+    const ranked = rankAndDedupeCandidates(rawItems, { dismissedKeys, pendingKeys, promotedKeys, alphaProfile, existingCards, maxCandidates, dreamQuota });
     const btwCount = ranked.candidates.filter((c) => c.isBtw).length;
+    const alphaCount = ranked.candidates.filter((c) => c.alphaHits > 0).length;
     return {
         startDate, endDate, days, usedAgentDeck, usedBtwFeed,
-        stats: { ...ranked.stats, btwCount },
+        stats: { ...ranked.stats, btwCount, alphaCount },
         candidates: ranked.candidates,
     };
+}
+
+export async function peekDeltaPulse(plugin, { force = false } = {}) {
+    const inboxDir = trimSlashes(plugin?.settings?.inboxFolder || "");
+    if (!inboxDir) return null;
+    const today = plugin.tracker.businessDay();
+    const cur = plugin._deltaPulse;
+    if (!force && cur && cur.day === today && Date.now() - cur.at < PULSE_TTL_MS) return cur;
+    if (plugin._deltaPulsePromise) return plugin._deltaPulsePromise;
+    plugin._deltaPulsePromise = (async () => {
+        try {
+            const res = await harvestDelta(plugin, { days: 1, maxCandidates: 15, dreamQuota: 2 });
+            const highCount = res.candidates.filter((c) => c.isBtw || c.tier === "P0").length;
+            const snap = { at: Date.now(), day: today, result: res, count: res.candidates.length, highCount };
+            plugin._deltaPulse = snap;
+            return snap;
+        } catch { return null; }
+        finally { plugin._deltaPulsePromise = null; }
+    })();
+    return plugin._deltaPulsePromise;
 }
 
 export async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = {}) {
@@ -185,13 +245,16 @@ export async function saveInboxDraft(plugin, blockText, { dateIso, key = "" } = 
         if (cur.includes(clean)) return { ok: false, reason: "dupTarget", targetPath };
     }
     const line = existing && cur.trim() ? `\n${clean}` : clean;
+    markSelfWrite(plugin);
     const res = await appendLine(vault, targetPath, "", line, "");
     plugin.poolService.cache = null;
+    invalidateDeltaPulse(plugin);
     return {
         ok: true, path: targetPath,
         undo: async () => {
+            markSelfWrite(plugin);
             const ok = await res.undo();
-            if (ok) plugin.poolService.cache = null;
+            if (ok) { plugin.poolService.cache = null; invalidateDeltaPulse(plugin); }
             return ok;
         },
     };
@@ -208,13 +271,16 @@ export async function saveTutorCandidate(plugin, cand, todayIso, reasonLabel = "
         if (cand?.key && cur.includes(`key=${cand.key}`)) return { ok: false, reason: "harvestDupKey" };
         if (cur.includes(line)) return { ok: false, reason: "dupTarget" };
     }
+    markSelfWrite(plugin);
     const res = await appendLine(vault, targetPath, "", line, "");
     plugin.poolService.cache = null;
+    invalidateDeltaPulse(plugin);
     return {
         ok: true,
         undo: async () => {
+            markSelfWrite(plugin);
             const ok = await res.undo();
-            if (ok) plugin.poolService.cache = null;
+            if (ok) { plugin.poolService.cache = null; invalidateDeltaPulse(plugin); }
             return ok;
         },
     };
@@ -231,8 +297,18 @@ export async function dismissCandidate(plugin, cand, todayIso) {
     const linkM = stripCognitiveMarks(cand.text || "").match(/\[\[([^\]|#\n]+)/);
     const topic = linkM ? linkM[1].trim() : (cand.projects?.[0] || "");
     const line = `- ${todayIso} \`${cand.key}\`` + (topic ? ` [[${topic}]]` : "");
+    markSelfWrite(plugin);
     const res = await appendLine(vault, targetPath, "---\nprivate: true\n---\n\n", line, "---\nprivate: true\n---\n\n");
-    return { ok: true, undo: res.undo };
+    invalidateDeltaPulse(plugin);
+    return {
+        ok: true,
+        undo: async () => {
+            markSelfWrite(plugin);
+            const ok = await res.undo();
+            if (ok) invalidateDeltaPulse(plugin);
+            return ok;
+        },
+    };
 }
 
 export async function generateDraftWithLlm(plugin, cand, { langCode = "zh", coolIso = "", reasonLabel = "" } = {}) {

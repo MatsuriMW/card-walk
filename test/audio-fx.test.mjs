@@ -108,3 +108,33 @@ test("fxVol clamps range, uses a perceptual curve, and falls back to DEFAULTS.fx
     assert.equal(fxVol({ fxVolume: null }), expectedDefault);
     assert.equal(fxVol(null), expectedDefault);
 });
+
+test("AudioFX.stamp, AudioFX.star, and AudioFX.halfway synthesize tactile cues via audio bus and skip when muted", () => {
+    const m = makeMockAudio();
+    m.ac.destination = m.dest;
+    m.ac.createDynamicsCompressor = () => ({
+        threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 },
+        connect() {},
+    });
+    const origAudio = AudioFX.audio;
+    AudioFX.audio = () => m.ac;
+    try {
+        AudioFX.stamp(0, "marimba");
+        AudioFX.star(0, "marimba");
+        AudioFX.halfway(0, "marimba");
+        assert.equal(m.oscs.length, 0, "muted volume produces zero audio nodes");
+
+        AudioFX.stamp(0.5, "paper");
+        const afterStamp = m.oscs.length + m.sources.length;
+        assert.ok(afterStamp > 0, "stamp synthesizes transient + chord");
+
+        AudioFX.star(0.5, "marimba");
+        const afterStar = m.oscs.length + m.sources.length;
+        assert.ok(afterStar > afterStamp + 4, "star synthesizes dual arpeggio");
+
+        AudioFX.halfway(0.5, "chime");
+        assert.ok(m.oscs.length + m.sources.length > afterStar, "halfway synthesizes 3-step arpeggio");
+    } finally {
+        AudioFX.audio = origAudio;
+    }
+});
